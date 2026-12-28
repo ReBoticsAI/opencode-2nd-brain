@@ -14,24 +14,75 @@
 
 ## How Second Brain compares
 
-There are a lot of "memory for AI agents" projects, and several are much lighter to try. This section is a quick, honest map of where Second Brain fits. It reflects public documentation in December 2026; these projects move quickly, so check their repositories for current features and licenses.
+There are many "memory for AI agents" projects, and several are much lighter to try than Second Brain. This section is a detailed, honest map of the landscape and where Second Brain fits. It reflects public documentation in December 2026; these projects move quickly, so check their repositories for current features, pricing, and licenses. "Not documented" below means we did not find a first-class feature in the project's public docs - it is not a code audit.
+
+### Landscape at a glance
 
 | Project | Best fit | Storage and retrieval | Interfaces / integration | Notable trade-offs | License |
 |---|---|---|---|---|---|
 | **Second Brain** (this repo) | OpenCode-native memory with multi-agent governance | PostgreSQL 18 + pgvector + pgGraph in Docker; semantic + full-text + trigram + graph retrieval | OpenCode server plugin (`tools.brain.*`, hooks, commands), CLI, skills, hidden agents, optional Desktop GUI | Scoped grants and sensitivity enforced by RLS, governed ontology layer, autonomous Review Council, audited backups/restore; heavier Docker/Postgres operations than embedded stores | MIT |
 | [**Mind**](https://github.com/GabrielMartinMoran/mind) | Lightweight single-user local memory across coding agents | SQLite (`mind.db`); FTS5 full-text + optional OpenAI/OpenRouter embeddings | CLI, MCP server, HTTP API, local web UI | Spaces, tags, links, checkpoints, tiers and memory lifecycle; simple single-user store, not a multi-agent access-control or ontology/Council system | MIT |
 | [**opencode-mem**](https://github.com/tickernelz/opencode-mem) | Native OpenCode plugin with automatic capture and local vectors | Embedded Turso/libSQL vector database; local CPU embedding models or OpenAI-compatible embeddings | OpenCode plugin, `memory` tool, local web UI, Markdown vault, backup/sync | Idle-time auto-capture, user profile, dedupe/dreaming consolidation, `<private>` tags and optional encryption; OpenCode-focused rather than cross-agent governance | MIT |
-| [**claude-mem**](https://github.com/thedotmack/claude-mem) | Automatic session recall across many coding agents | Local SQLite plus AI-compressed session observations; optional cloud sync | Lifecycle hooks, MCP search tools, worker/viewer; supports Claude Code, Codex, Cursor, OpenCode and more | Very low-effort capture, timeline index and on-demand retrieval; Claude Code-first, and not a scoped multi-agent governance layer | Apache-2.0 |
+| [**claude-mem**](https://github.com/thedotmack/claude-mem) | Automatic session recall across many coding agents | Local SQLite plus AI-compressed session observations; opt-in cloud sync | Lifecycle hooks, MCP search tools, worker/viewer; Claude Code, Codex, Cursor, OpenCode and more | Very low-effort capture, timeline index and on-demand retrieval; Claude Code-first, and not a scoped multi-agent governance layer | Apache-2.0 |
 | [**agentmemory**](https://github.com/rohitg00/agentmemory) | One local memory server shared across many agent tools | Local server + SQLite FTS5; optional graph index and local/remote embeddings | Native plugins and hooks + MCP + REST; includes an OpenCode plugin | Keyless BM25 works out of the box, many MCP tools and a viewer; broader cross-agent coverage, not OpenCode-specific | Apache-2.0 |
 | [**Mem0**](https://github.com/mem0ai/mem0) | Adding a memory layer to apps and agent frameworks | Extracted facts in a vector store (and graph variant); Python/TypeScript SDKs; self-hosted server or hosted platform | SDK/API and MCP (OpenMemory) | General-purpose memory infrastructure with hosted features; integration is via SDK/API rather than an OpenCode-native plugin | Apache-2.0 |
 | [**Basic Memory**](https://github.com/basicmachines-co/basic-memory) | Human-editable Markdown knowledge base shared with agents | Markdown files + SQLite index; full-text and optional semantic search with a knowledge graph | MCP-native (Claude, Codex, Cursor, and other MCP clients) | Plain files and wikilinks you can edit yourself, optional paid cloud sync; note/knowledge-base oriented, without automatic coding-session hooks, grants/RLS or a review Council | AGPL-3.0 |
 
-**Quick guide:**
+**Traction snapshot** (GitHub stars, 28 Dec 2026): claude-mem ~124k, Mem0 ~71k, agentmemory ~31k, Basic Memory ~5.1k, opencode-mem ~2.0k, Mind ~211. Stars change and are context for why people mention these projects, not a quality ranking.
 
-- **Want the lightest OpenCode setup with no Docker or Postgres?** Look at [opencode-mem](https://github.com/tickernelz/opencode-mem), [Mind](https://github.com/GabrielMartinMoran/mind), [claude-mem](https://github.com/thedotmack/claude-mem), or [agentmemory](https://github.com/rohitg00/agentmemory). They store memory in SQLite/libSQL/local files and are much faster to install.
-- **Want one memory shared across many agent tools via MCP?** claude-mem, agentmemory, Mind, Basic Memory, and Mem0 all cover multiple clients. Second Brain is intentionally OpenCode-native today.
-- **Want human-readable Markdown/Obsidian-style notes?** Basic Memory (and Mind's optional Markdown autosync) are built around readable files.
-- **Want governed memory for multiple agents on one OpenCode install?** Second Brain is the different one here: PostgreSQL with RLS-enforced scope/sensitivity grants, a certified ontology layer over relational data, pgGraph traversal, an autonomous Review Council with audit/cost controls, and checksummed backup/restore.
+### Capability matrix
+
+Legend: **●** first-class/default capability in public docs · **◐** partial, optional, or integration-dependent · **○** not documented as a first-class feature or not a focus.
+
+| Capability | Second Brain | Mind | opencode-mem | claude-mem | agentmemory | Mem0 | Basic Memory |
+|---|---|---|---|---|---|---|---|
+| Embedded store, no database server or Docker required | ○ | ● | ● | ● | ● | ◐ | ● |
+| MCP / cross-agent client support | ○ | ● | ○ | ● | ● | ● | ● |
+| Native OpenCode plugin / tools | ● | ◐ | ● | ◐ | ◐ | ○ | ○ |
+| Native OpenCode Desktop GUI panel | ● | ○ | ○ | ○ | ○ | ○ | ○ |
+| Automatic session capture / hooks | ◐ | ○ | ● | ● | ● | ○ | ○ |
+| Per-agent scopes + sensitivity grants enforced by the database (RLS) | ● | ○ | ○ | ○ | ○ | ○ | ○ |
+| Owner review queue + autonomous review/Council workflow | ● | ○ | ○ | ○ | ○ | ○ | ○ |
+| Certified ontology + guarded read-only SQL over relational sources | ● | ○ | ○ | ○ | ○ | ○ | ○ |
+| Graph-aware retrieval (pgGraph, graph index, wikilinks) | ● | ◐ | ○ | ○ | ◐ | ◐ | ◐ |
+| Audit trail + model-call cost ledger | ● | ○ | ○ | ○ | ○ | ○ | ○ |
+| Verified backup + restore + fresh-machine recovery | ● | ○ | ◐ | ◐ | ○ | ○ | ◐ |
+
+### What Second Brain has that the others don't
+
+Based on the public documentation above, these are the capabilities that are unique to Second Brain in this group, or that no other project documents as a first-class feature:
+
+1. **Multi-agent authorization enforced in the database.** Second Brain has first-class scopes, agents, and grants (`can_read`, `can_write`, `can_review`, per-grant sensitivity ceilings 1-4) with default deny. The `brain_reader` role is constrained by row-level security across 41 tables/views, so a restricted client or agent sees only rows inside its grants and sensitivity ceiling; owner-only operational tables are invisible. `brain doctor` verifies RLS coverage. The other projects here are primarily single-user local stores or shared memory servers keyed by project/user; none documents DB-enforced per-agent scope and sensitivity grants. Mem0's hosted platform has tenancy keys/API keys for applications, which is a different model from per-agent RLS over a shared local store.
+
+2. **A review and adjudication pipeline, not just storage.** Agent writes can become `pending_review` until approved. In full-auto mode, the Autonomous Review Council queues eligible writes and ontology drafts for four reviewer seats plus a Chairman, with optional Jev System 1 triage, deterministic policy gates, owner-routing rules, a `/btw` revision loop, curated decision notes, reconsideration only when genuinely new evidence appears, retries, a circuit breaker, hourly/daily cost caps, a model-call ledger, notifications, and an audit trail. Owner verification and Council approval are tracked separately (`owner_verified` vs `council_verified`). The alternatives either capture memories automatically or rely on agent skills to curate them; none documents an adjudication layer with policy, budget, revision, and audit controls.
+
+3. **A governed ontology layer over live relational data.** Second Brain can register relational sources, introspect and profile their catalogs, compile draft terms, joins, and SQL attributes, and require certification before terms become visible to agents. A SQL guard allows only audited read-only `SELECT` queries with validation, and certified ontology links feed graph, context, and answerability. Other projects here have memory graphs, wikilink graphs, or temporal fact graphs; none documents certified business definitions over relational sources with a read-only SQL guard and audit.
+
+4. **PostgreSQL + pgGraph as one combined memory and ontology graph.** Memory items, pages, edges, and certified ontology nodes/links are projected into one pgGraph graph for multi-hop traversal, shortest paths, and graph-aware retrieval, alongside pgvector (1024-dim), full-text, and trigram search in PostgreSQL 18. The alternatives use SQLite/libSQL, local vector files, or hosted vector/graph stores; none offers this combined Postgres + pgGraph projection with ontology-aware traversal.
+
+5. **A fuller data-quality and lifecycle model.** Beyond add/search, Second Brain has aliases, separate owner verification and Council certification, answerability checks before answering, handoff episodes, compiled wiki pages with compile/lint skills, Markdown export, an eval harness (`brain eval`, `brain eval-lift`), session telemetry, model-call cost accounting, and a comprehensive audit log. Other projects have useful subsets - checkpoints, tiers, links, summaries, dedupe, auto-compression - but not this combined gate, verification, and audit model.
+
+6. **Deep OpenCode integration.** Second Brain ships a server plugin exposing `tools.brain.*` in Code Mode, session briefing/context hooks, a write gateway, `/init` augmentation, slash commands, five skills, hidden agents (`dreamer`, `ontology-builder`, `council-*`), an optional native OpenCode Desktop GUI panel over server RPC, and a full CLI. claude-mem and agentmemory have broad multi-agent support; Mind, Basic Memory, and Mem0 are MCP/SDK-based. opencode-mem is also OpenCode-native, with its own strengths (local vector DB, idle auto-capture, web UI, Markdown vault, backup/sync), but it does not have Second Brain's scope/RLS layer, ontology, or Council.
+
+7. **Recovery and operations as a first-class feature.** Second Brain has one-command cross-platform setup/upgrade/uninstall, a portable Docker Compose stack, `brain doctor`, checksummed logical backup/restore, an automatic pre-restore safety backup when `--force` replaces a database, cluster-role recovery for fresh machines, `brain setup --restore`, and schema/RLS/pgGraph verification. Other projects may offer export, sync, or cloud backup (opencode-mem export/sync, claude-mem and Basic Memory cloud sync, Mind autosync); none documents a checksummed restore and fresh-machine recovery flow with RLS and pgGraph re-verification.
+
+**One honest overlap:** automatic capture. claude-mem, agentmemory, and opencode-mem capture sessions through hooks or idle jobs and surface memories automatically; Second Brain's Dreams feature also mines idle OpenCode sessions, but proposals go through the review/Council queue rather than becoming active automatically. If automatic capture is all you want and you do not want Docker or review gates, the lighter tools are a better fit.
+
+### Where other projects are ahead
+
+- **Install friction:** Mind, opencode-mem, claude-mem, agentmemory, Basic Memory, and Mem0's library mode do not require Docker or a PostgreSQL server. Second Brain does.
+- **Cross-agent reach:** Mind, claude-mem, agentmemory, Mem0, and Basic Memory work across many agents via MCP, SDKs, or hooks. Second Brain 0.1.0 is intentionally OpenCode-native and does not ship an MCP server.
+- **Communities and benchmarks:** claude-mem, Mem0, and agentmemory have much larger communities; several projects publish benchmark numbers or polished comparisons. Second Brain ships a deterministic eval harness and answer-lift runner, but does not yet publish a public benchmark leaderboard.
+- **Plain-file ownership:** Basic Memory is Markdown-first, and Mind/opencode-mem offer optional Markdown vaults/autosync. Second Brain's primary store is PostgreSQL; pages can be exported to Markdown, but the database is the source of truth.
+- **Hosted/cloud convenience:** Mem0 Platform, claude-mem Cloud Sync, and Basic Memory Cloud offer managed sync. Second Brain is self-hosted on your machine by design.
+
+### When to choose what
+
+- **Want zero-friction note-taking inside OpenCode without Docker?** Use **opencode-mem**.
+- **Want lightweight local memory across Claude Code, Codex, Cursor, OpenCode, and other MCP clients?** Look at **Mind**, **claude-mem**, **agentmemory**, or **Basic Memory**.
+- **Want a hosted/self-hosted memory API for your own app or agent framework?** Use **Mem0**.
+- **Want human-editable Markdown files and wikilinks as the source of truth?** Use **Basic Memory** (or Mind's optional autosync).
+- **Want OpenCode-native multi-agent memory with database-enforced scopes and sensitivity, a governed ontology and SQL guard, pgGraph traversal, an autonomous Review Council, audit/cost controls, and verified backup/restore?** That is the specific gap **Second Brain** is built for.
 
 Also not compared: [jaemk/mind](https://github.com/jaemk/mind) is a package manager that installs skills, agents, rules and commands from git repos into agent homes - it is not a memory system, though it is complementary to any of the projects above (including Second Brain's skills and agent templates).
 
