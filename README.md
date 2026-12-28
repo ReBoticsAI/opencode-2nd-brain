@@ -16,7 +16,7 @@
 
 | Requirement | Notes |
 |---|---|
-| **Node.js >= 22.18** | Node 24 LTS recommended. Uses built-in TypeScript type stripping and `node:sqlite`. |
+| **Node.js 24 LTS or newer** | Uses built-in TypeScript type stripping and `node:sqlite`. Node 24 is required for source/tests and recommended for the CLI. |
 | **Docker** | Docker Desktop on Windows/macOS, or Docker Engine + Compose plugin on Linux. |
 | **OpenCode** | Installed and signed in. Desktop GUI is optional; the core works in TUI/CLI/headless sessions. |
 | **Network** | Needed to pull npm packages and the PostgreSQL/pgvector/pgGraph image layers on first setup. |

@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Node.js 22.18+ (Node 24 LTS recommended) - the code relies on native TypeScript type stripping and `node:sqlite`.
+- Node.js 24 LTS or newer - the source/tests rely on native TypeScript type stripping and `node:sqlite`. (Published runtime code is compiled JS in `dist/`.)
 - Docker with Compose v2 for the integration test database.
 - `.ts` sources run directly with Node during development and tests. `npm run build` compiles `src/` into `dist/` (plus SQL migrations) for npm packaging and managed installs, because Node does not type-strip TypeScript files inside `node_modules`. `npm pack`/`npm publish` run the build automatically via `prepack`.
 

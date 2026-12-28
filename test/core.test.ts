@@ -9756,7 +9756,12 @@ test("v15 autonomous Council: privacy default, owner routing, defer/retry/circui
     );
     assert.equal(reconsNotif.rowCount ?? 0, 0, "auto-rejection creates no notification");
 
-    // No new evidence -> stays rejected, no retry loop.
+    // No new evidence -> stays rejected, no retry loop. Isolate from any
+    // reconsideration rows left due by earlier tests in this file.
+    await pool.query(
+      "UPDATE council_reconsiderations SET next_check_at = now() + interval '1 hour' WHERE NOT (target_kind = 'item' AND target_id = $1)",
+      [reconsTarget],
+    );
     const emptySweep = await sweepCouncilReconsiderations(pool, cfgRecons);
     assert.equal(emptySweep.queued, 0);
     assert.equal((await pool.query<{ status: string }>("SELECT status FROM items WHERE id = $1", [reconsTarget])).rows[0].status, "retracted");

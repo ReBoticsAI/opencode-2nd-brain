@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-1. **Node.js 22.18 or newer** (24 LTS recommended). Check with `node --version`.
+1. **Node.js 24 LTS or newer.** Check with `node --version`.
 2. **Docker** with Compose v2:
    - Windows: Docker Desktop (WSL 2 backend recommended).
    - macOS: Docker Desktop (Apple Silicon or Intel).

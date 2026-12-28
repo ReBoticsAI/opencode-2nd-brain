@@ -2892,7 +2892,8 @@ async function findNewEvidenceForReconsideration(
   targetKind: CouncilTargetKind,
   targetId: string,
   info: ReconsiderationTargetInfo,
-  since: Date,
+  /** Exact timestamptz text from PostgreSQL (microsecond precision); JS Dates truncate to ms. */
+  since: string,
   similarityMin: number,
 ): Promise<string[]> {
   const refs: string[] = [];
@@ -2941,7 +2942,10 @@ export async function sweepCouncilReconsiderations(
   let rows: any[] = [];
   try {
     const res = await pool.query<any>(
-      `SELECT * FROM council_reconsiderations
+      `SELECT *,
+              to_char(last_considered_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS last_considered_at_exact,
+              to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_exact
+         FROM council_reconsiderations
         WHERE status IN ('watching', 'queued')
           AND (next_check_at IS NULL OR next_check_at <= now())
         ORDER BY COALESCE(next_check_at, updated_at) ASC
@@ -2975,7 +2979,10 @@ export async function sweepCouncilReconsiderations(
       out.stopped += 1;
       continue;
     }
-    const since = row.last_considered_at ? new Date(String(row.last_considered_at)) : new Date(String(row.created_at));
+    const since =
+      row.last_considered_at_exact ||
+      row.created_at_exact ||
+      new Date(row.last_considered_at || row.created_at || Date.now()).toISOString();
     const newRefs = await findNewEvidenceForReconsideration(
       pool,
       targetKind,
