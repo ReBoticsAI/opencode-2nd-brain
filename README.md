@@ -12,6 +12,29 @@
 - **Backup and recovery** - `brain backup create`, `brain backup restore`, and `brain setup --restore` for off-machine disaster recovery.
 - **No bundled model runtime** - setup selects the OpenCode models you already have access to. OpenCode Go is preferred automatically for embeddings and triage; a generic OpenAI-compatible embeddings provider is supported.
 
+## How Second Brain compares
+
+There are a lot of "memory for AI agents" projects, and several are much lighter to try. This section is a quick, honest map of where Second Brain fits. It reflects public documentation in December 2026; these projects move quickly, so check their repositories for current features and licenses.
+
+| Project | Best fit | Storage and retrieval | Interfaces / integration | Notable trade-offs | License |
+|---|---|---|---|---|---|
+| **Second Brain** (this repo) | OpenCode-native memory with multi-agent governance | PostgreSQL 18 + pgvector + pgGraph in Docker; semantic + full-text + trigram + graph retrieval | OpenCode server plugin (`tools.brain.*`, hooks, commands), CLI, skills, hidden agents, optional Desktop GUI | Scoped grants and sensitivity enforced by RLS, governed ontology layer, autonomous Review Council, audited backups/restore; heavier Docker/Postgres operations than embedded stores | MIT |
+| [**Mind**](https://github.com/GabrielMartinMoran/mind) | Lightweight single-user local memory across coding agents | SQLite (`mind.db`); FTS5 full-text + optional OpenAI/OpenRouter embeddings | CLI, MCP server, HTTP API, local web UI | Spaces, tags, links, checkpoints, tiers and memory lifecycle; simple single-user store, not a multi-agent access-control or ontology/Council system | MIT |
+| [**opencode-mem**](https://github.com/tickernelz/opencode-mem) | Native OpenCode plugin with automatic capture and local vectors | Embedded Turso/libSQL vector database; local CPU embedding models or OpenAI-compatible embeddings | OpenCode plugin, `memory` tool, local web UI, Markdown vault, backup/sync | Idle-time auto-capture, user profile, dedupe/dreaming consolidation, `<private>` tags and optional encryption; OpenCode-focused rather than cross-agent governance | MIT |
+| [**claude-mem**](https://github.com/thedotmack/claude-mem) | Automatic session recall across many coding agents | Local SQLite plus AI-compressed session observations; optional cloud sync | Lifecycle hooks, MCP search tools, worker/viewer; supports Claude Code, Codex, Cursor, OpenCode and more | Very low-effort capture, timeline index and on-demand retrieval; Claude Code-first, and not a scoped multi-agent governance layer | Apache-2.0 |
+| [**agentmemory**](https://github.com/rohitg00/agentmemory) | One local memory server shared across many agent tools | Local server + SQLite FTS5; optional graph index and local/remote embeddings | Native plugins and hooks + MCP + REST; includes an OpenCode plugin | Keyless BM25 works out of the box, many MCP tools and a viewer; broader cross-agent coverage, not OpenCode-specific | Apache-2.0 |
+| [**Mem0**](https://github.com/mem0ai/mem0) | Adding a memory layer to apps and agent frameworks | Extracted facts in a vector store (and graph variant); Python/TypeScript SDKs; self-hosted server or hosted platform | SDK/API and MCP (OpenMemory) | General-purpose memory infrastructure with hosted features; integration is via SDK/API rather than an OpenCode-native plugin | Apache-2.0 |
+| [**Basic Memory**](https://github.com/basicmachines-co/basic-memory) | Human-editable Markdown knowledge base shared with agents | Markdown files + SQLite index; full-text and optional semantic search with a knowledge graph | MCP-native (Claude, Codex, Cursor, and other MCP clients) | Plain files and wikilinks you can edit yourself, optional paid cloud sync; note/knowledge-base oriented, without automatic coding-session hooks, grants/RLS or a review Council | AGPL-3.0 |
+
+**Quick guide:**
+
+- **Want the lightest OpenCode setup with no Docker or Postgres?** Look at [opencode-mem](https://github.com/tickernelz/opencode-mem), [Mind](https://github.com/GabrielMartinMoran/mind), [claude-mem](https://github.com/thedotmack/claude-mem), or [agentmemory](https://github.com/rohitg00/agentmemory). They store memory in SQLite/libSQL/local files and are much faster to install.
+- **Want one memory shared across many agent tools via MCP?** claude-mem, agentmemory, Mind, Basic Memory, and Mem0 all cover multiple clients. Second Brain is intentionally OpenCode-native today.
+- **Want human-readable Markdown/Obsidian-style notes?** Basic Memory (and Mind's optional Markdown autosync) are built around readable files.
+- **Want governed memory for multiple agents on one OpenCode install?** Second Brain is the different one here: PostgreSQL with RLS-enforced scope/sensitivity grants, a certified ontology layer over relational data, pgGraph traversal, an autonomous Review Council with audit/cost controls, and checksummed backup/restore.
+
+Also not compared: [jaemk/mind](https://github.com/jaemk/mind) is a package manager that installs skills, agents, rules and commands from git repos into agent homes - it is not a memory system, though it is complementary to any of the projects above (including Second Brain's skills and agent templates).
+
 ## Requirements
 
 | Requirement | Notes |
