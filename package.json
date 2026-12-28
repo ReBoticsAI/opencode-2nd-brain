@@ -1,0 +1,73 @@
+{
+  "name": "opencode-2nd-brain",
+  "version": "0.1.0",
+  "description": "Persistent, scoped memory for OpenCode with pgGraph, governed ontology, Dreams, and an autonomous review Council.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./rpc": "./dist/rpc.js"
+  },
+  "bin": {
+    "brain": "./bin/brain.mjs"
+  },
+  "files": [
+    "dist",
+    "gui",
+    "bin",
+    "deploy",
+    "skills",
+    "evals",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "keywords": [
+    "opencode",
+    "second-brain",
+    "memory",
+    "ai",
+    "postgres",
+    "pgvector",
+    "knowledge-graph",
+    "mcp"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepack": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/core.test.ts test/setup-backup.test.ts",
+    "migrate": "node src/cli.ts migrate",
+    "init": "node src/cli.ts init",
+    "setup": "node src/cli.ts setup",
+    "doctor": "node src/cli.ts doctor",
+    "test:unit": "node --test test/setup-backup.test.ts",
+    "test:db:up": "docker compose -f deploy/docker-compose.yml --profile test up -d brain-pg-test",
+    "test:db:down": "docker compose -f deploy/docker-compose.yml --profile test down"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.5.1",
+    "pg": "^8.23.1",
+    "pgsql-ast-parser": "^12.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.15.0",
+    "typescript": "^5.9.0"
+  },
+  "author": "ReBotics AI",
+  "homepage": "https://github.com/ReBoticsAI/opencode-2nd-brain#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ReBoticsAI/opencode-2nd-brain.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ReBoticsAI/opencode-2nd-brain/issues"
+  }
+}

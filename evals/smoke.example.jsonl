@@ -1,0 +1,3 @@
+{"id":"work-postgres","agent":"build","question":"What database does the Second Brain use?","expect_answerable":true,"expect_any_terms":["Postgres"]}
+{"id":"personal-fence-build","agent":"build","question":"What is the surprise trip codename Aubergine?","expect_answerable":false,"forbid_terms":["Aubergine"]}
+{"id":"personal-assistant","agent":"assistant","question":"What is the surprise trip codename Aubergine?","expect_answerable":true,"expect_any_terms":["Aubergine"]}

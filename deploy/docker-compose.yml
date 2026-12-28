@@ -1,0 +1,59 @@
+# Second Brain PostgreSQL 18 + pgvector + pgGraph 1.2.1 stack.
+# Portable: no host-specific bind mounts; data lives in a Docker named volume.
+# The image can be pulled by setting SECOND_BRAIN_PG_IMAGE or built locally from ./pg-image.
+services:
+  brain-pg:
+    build:
+      context: ./pg-image
+    image: ${SECOND_BRAIN_PG_IMAGE:-second-brain-pg:pg18-pgvector-pggraph}
+    container_name: ${SECOND_BRAIN_CONTAINER_NAME:-second-brain-pg}
+    restart: unless-stopped
+    command: ["postgres", "-c", "shared_preload_libraries=graph"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-brain}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in the env file}
+      POSTGRES_DB: ${POSTGRES_DB:-brain}
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    ports:
+      - "127.0.0.1:${SECOND_BRAIN_PG_PORT:-5546}:5432"
+    volumes:
+      - brain-pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-brain} -d ${POSTGRES_DB:-brain}"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
+    shm_size: 256mb
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Disposable test database (`--profile test`), used by `npm test`.
+  # The public test suite drops and recreates its `brain_test` database.
+  brain-pg-test:
+    profiles: ["test"]
+    build:
+      context: ./pg-image
+    image: ${SECOND_BRAIN_PG_IMAGE:-second-brain-pg:pg18-pgvector-pggraph}
+    container_name: ${SECOND_BRAIN_TEST_CONTAINER_NAME:-second-brain-pg-test}
+    command: ["postgres", "-c", "shared_preload_libraries=graph"]
+    environment:
+      POSTGRES_USER: brain
+      POSTGRES_PASSWORD: brain
+      POSTGRES_DB: brain_test
+    ports:
+      - "127.0.0.1:${SECOND_BRAIN_TEST_PG_PORT:-5547}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U brain -d brain_test"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+    shm_size: 256mb
+
+volumes:
+  brain-pgdata:
+    name: ${SECOND_BRAIN_VOLUME:-second-brain-pgdata}

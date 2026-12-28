@@ -1,0 +1,7 @@
+{
+  "name": "second-brain",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Second Brain native OpenCode Desktop GUI plugin (local entry; no exports so the folder itself loads plugin.toml)"
+}

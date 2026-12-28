@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: GUI syntax check
+        run: node --check gui/init.ts
+
+      - name: Unit tests (no database)
+        run: npm run test:unit
+
+      - name: Build test PostgreSQL image
+        run: docker build -t second-brain-pg:ci deploy/pg-image
+
+      - name: Start disposable test database
+        run: |
+          docker run -d --name brain-test-pg \
+            -e POSTGRES_USER=brain \
+            -e POSTGRES_PASSWORD=brain \
+            -e POSTGRES_DB=brain_test \
+            -p 5547:5432 \
+            second-brain-pg:ci \
+            postgres -c shared_preload_libraries=graph
+          for i in $(seq 1 60); do
+            if docker exec brain-test-pg pg_isready -U brain -d brain_test >/dev/null 2>&1; then
+              echo "PostgreSQL is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs brain-test-pg
+          exit 1
+
+      - name: Integration tests
+        env:
+          BRAIN_TEST_DATABASE_URL: postgres://brain:brain@127.0.0.1:5547/brain_test
+        run: npm test
+
+      - name: Package smoke test
+        run: |
+          set -euo pipefail
+          npm pack
+          mkdir -p /tmp/brain-prefix /tmp/brain-smoke
+          npm install -g --prefix /tmp/brain-prefix ./opencode-2nd-brain-*.tgz
+          export PATH="/tmp/brain-prefix/bin:$PATH"
+          brain help > /tmp/brain-help.txt
+          grep -q "Usage: brain" /tmp/brain-help.txt
+          brain setup --dry-run --json --yes \
+            --opencode-dir /tmp/brain-smoke/opencode \
+            --data-dir /tmp/brain-smoke/data \
+            --config /tmp/brain-smoke/opencode/brain.json \
+            --council-model opencode-go/model-a \
+            --dreams-model opencode-go/model-a \
+            --ontology-model opencode-go/model-a \
+            --embedding-provider custom \
+            --embedding-url https://embed.example.invalid/v1/embeddings \
+            --embedding-model embed-1024 \
+            --triage no \
+            --gui off > /tmp/brain-smoke/plan.json
+          node -e "const r=JSON.parse(require('fs').readFileSync('/tmp/brain-smoke/plan.json','utf8')); if(!r.dryRun || r.embeddingsProvider!=='custom' || r.triageEnabled!==false) { console.error(r); process.exit(1); }"
+          test -f /tmp/brain-prefix/lib/node_modules/opencode-2nd-brain/gui/plugin.toml
+          test -f /tmp/brain-prefix/lib/node_modules/opencode-2nd-brain/deploy/pg-image/Dockerfile
+
+      - name: Stop test database
+        if: always()
+        run: docker rm -f brain-test-pg || true

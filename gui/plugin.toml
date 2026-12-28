@@ -1,0 +1,10 @@
+id = "second-brain"
+name = "Second Brain"
+version = "0.1.0"
+contract = "1.22"
+description = "Memory, review, dreams and analytics in a native OpenCode Desktop session panel"
+entry = "init.ts"
+capabilities = ["server-rpc"]
+
+[[stores]]
+name = "workspace-tab"
