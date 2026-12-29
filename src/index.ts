@@ -10,6 +10,14 @@ import {
 } from "./core/dreams.ts";
 import { startCouncilScheduler } from "./core/council.ts";
 import { startOntologyScheduler } from "./core/ontology-schedule.ts";
+import { startTelemetryScheduler } from "./core/telemetry-schedule.ts";
+import { DEFAULT_TELEMETRY_CONFIG, loadConfig } from "./core/config.ts";
+import { resolveTelemetrySourceId } from "./core/telemetry.ts";
+import {
+  recordToolRetrieval,
+  runInsightsMaintenance,
+  scoreSessionMemoryHelp,
+} from "./core/insights.ts";
 import type { CouncilSessionMessenger } from "./core/council-revisions.ts";
 import { BrainRpc } from "./rpc.ts";
 import { createBrainRpcHandlers } from "./rpc-handlers.ts";
@@ -91,6 +99,35 @@ async function withAccess<T>(
 export default Plugin.define({
   id: "brain",
   async setup(ctx) {
+    let telemetryConfig = DEFAULT_TELEMETRY_CONFIG;
+    try {
+      telemetryConfig = loadConfig().telemetry;
+    } catch {
+      // config missing/invalid will surface through getPool when tools run
+    }
+    const insightSourceId = resolveTelemetrySourceId(telemetryConfig.sourceId);
+    const trackRetrieval = (
+      tool: string,
+      query: string,
+      context: any,
+      startedAt: number,
+      value?: unknown,
+      error?: unknown,
+    ): void => {
+      try {
+        void recordToolRetrieval(getPool(), {
+          tool,
+          query,
+          context,
+          startedAt,
+          value,
+          error,
+          sourceId: insightSourceId,
+        });
+      } catch {
+        // insights are best-effort and never affect tool execution
+      }
+    };
     await ctx.tool.transform((editor) => {
       editor.namespace({
         name: "brain",
@@ -124,12 +161,15 @@ export default Plugin.define({
         },
         options: { namespace: "brain", codemode: true },
         execute: async (input: any, context) => {
+          const startedAt = Date.now();
           try {
             const hits = await withAccess(context, (pool, access) =>
               searchBrain(pool, access, input, String(context.sessionID)),
             );
+            trackRetrieval("search", String(input?.query ?? ""), context, startedAt, hits);
             return { content: formatSearchHits(hits, input.query) };
           } catch (error) {
+            trackRetrieval("search", String(input?.query ?? ""), context, startedAt, undefined, error);
             return { content: toolError(error) };
           }
         },
@@ -149,12 +189,15 @@ export default Plugin.define({
         },
         options: { namespace: "brain", codemode: true },
         execute: async (input: any, context) => {
+          const startedAt = Date.now();
           try {
             const result = await withAccess(context, (pool, access) =>
               getBrainObject(pool, access, input.id, String(context.sessionID)),
             );
+            trackRetrieval("get", String(input?.id ?? ""), context, startedAt, result);
             return { content: formatGetResult(result) };
           } catch (error) {
+            trackRetrieval("get", String(input?.id ?? ""), context, startedAt, undefined, error);
             return { content: toolError(error) };
           }
         },
@@ -176,12 +219,15 @@ export default Plugin.define({
         },
         options: { namespace: "brain", codemode: true },
         execute: async (input: any, context) => {
+          const startedAt = Date.now();
           try {
             const bundle = await withAccess(context, (pool, access) =>
               contextBundle(pool, access, input.topic, input, String(context.sessionID)),
             );
+            trackRetrieval("context", String(input?.topic ?? ""), context, startedAt, bundle);
             return { content: formatContext(bundle) };
           } catch (error) {
+            trackRetrieval("context", String(input?.topic ?? ""), context, startedAt, undefined, error);
             return { content: toolError(error) };
           }
         },
@@ -210,6 +256,8 @@ export default Plugin.define({
         },
         options: { namespace: "brain", codemode: true },
         execute: async (input: any, context) => {
+          const startedAt = Date.now();
+          const query = String(input?.from ?? "") + (input?.to ? ` -> ${String(input.to)}` : "");
           try {
             const pool = getPool();
             const access = await loadAccess(pool, String(context.agent ?? ""));
@@ -228,6 +276,7 @@ export default Plugin.define({
                 },
                 sessionId,
               );
+              trackRetrieval("graph_path", query, context, startedAt, result);
               return { content: formatGraphPath(result) };
             }
             const result = await graphExplore(
@@ -242,8 +291,10 @@ export default Plugin.define({
               },
               sessionId,
             );
+            trackRetrieval("graph_explore", query, context, startedAt, result);
             return { content: formatGraphExplore(result) };
           } catch (error) {
+            trackRetrieval("graph", query, context, startedAt, undefined, error);
             return { content: toolError(error) };
           }
         },
@@ -263,12 +314,15 @@ export default Plugin.define({
         },
         options: { namespace: "brain", codemode: true },
         execute: async (input: any, context) => {
+          const startedAt = Date.now();
           try {
             const result = await withAccess(context, (pool, access) =>
               checkAnswerability(pool, access, input.question, String(context.sessionID)),
             );
+            trackRetrieval("answerable", String(input?.question ?? ""), context, startedAt, result);
             return { content: formatAnswerability(result) };
           } catch (error) {
+            trackRetrieval("answerable", String(input?.question ?? ""), context, startedAt, undefined, error);
             return { content: toolError(error) };
           }
         },
@@ -500,6 +554,7 @@ export default Plugin.define({
         },
         options: { namespace: "brain", codemode: true },
         execute: async (input: any, context) => {
+          const startedAt = Date.now();
           try {
             const entries = await withAccess(context, (pool, access) =>
               recentBrain(
@@ -515,8 +570,10 @@ export default Plugin.define({
                 String(context.sessionID),
               ),
             );
+            trackRetrieval("recent", "", context, startedAt, entries);
             return { content: formatRecent(entries) };
           } catch (error) {
+            trackRetrieval("recent", "", context, startedAt, undefined, error);
             return { content: toolError(error) };
           }
         },
@@ -595,12 +652,15 @@ export default Plugin.define({
         },
         options: { namespace: "brain", codemode: true },
         execute: async (_input: any, context) => {
+          const startedAt = Date.now();
           try {
             const sources = await withAccess(context, (pool, access) =>
               listOntologySourcesForAgent(pool, access),
             );
+            trackRetrieval("ontology_sources", "", context, startedAt, sources);
             return { content: formatOntologySources(sources) };
           } catch (error) {
+            trackRetrieval("ontology_sources", "", context, startedAt, undefined, error);
             return { content: toolError(error) };
           }
         },
@@ -630,6 +690,7 @@ export default Plugin.define({
         },
         options: { namespace: "brain", codemode: true },
         execute: async (input: any, context) => {
+          const startedAt = Date.now();
           try {
             const result = await withAccess(context, (pool, access) =>
               searchOntology(pool, access, {
@@ -640,8 +701,10 @@ export default Plugin.define({
                 includeDrafts: false,
               }),
             );
+            trackRetrieval("ontology_search", String(input?.query ?? ""), context, startedAt, result);
             return { content: formatOntologySearch(result) };
           } catch (error) {
+            trackRetrieval("ontology_search", String(input?.query ?? ""), context, startedAt, undefined, error);
             return { content: toolError(error) };
           }
         },
@@ -662,6 +725,8 @@ export default Plugin.define({
         },
         options: { namespace: "brain", codemode: true },
         execute: async (input: any, context) => {
+          const startedAt = Date.now();
+          const query = String(input?.term ?? input?.id ?? "");
           try {
             if (!input.id && !input.term) {
               return { content: "Error: provide id or term." };
@@ -669,8 +734,10 @@ export default Plugin.define({
             const result = await withAccess(context, (pool, access) =>
               describeOntologyObject(pool, access, { id: input.id, term: input.term, source: input.source }, { includeDrafts: false }),
             );
+            trackRetrieval("ontology_describe", query, context, startedAt, result);
             return { content: formatOntologyDescribe(result) };
           } catch (error) {
+            trackRetrieval("ontology_describe", query, context, startedAt, undefined, error);
             return { content: toolError(error) };
           }
         },
@@ -698,6 +765,8 @@ export default Plugin.define({
         },
         options: { namespace: "brain", codemode: true },
         execute: async (input: any, context) => {
+          const startedAt = Date.now();
+          const query = String(input?.sql ?? "").slice(0, 500);
           try {
             const result = await withAccess(context, (pool, access) =>
               runOntologyQuery(pool, access, {
@@ -708,8 +777,10 @@ export default Plugin.define({
                 sessionId: String(context.sessionID ?? ""),
               }),
             );
+            trackRetrieval("ontology_query", query, context, startedAt, result);
             return { content: formatOntologyQueryResult(result) };
           } catch (error) {
+            trackRetrieval("ontology_query", query, context, startedAt, undefined, error);
             return { content: toolError(error) };
           }
         },
@@ -875,6 +946,7 @@ export default Plugin.define({
     // background work, queue a dream after the configured idle delay (10 min by
     // default so the provider prompt cache has expired). Timers live in the
     // durable Postgres queue; the scheduler owns dispatch, catch-up and retries.
+    let telemetryScheduler: ReturnType<typeof startTelemetryScheduler> | null = null;
     const idleHook = await ctx.session.hook("experimental.idle", async (event) => {
       try {
         const sessionID = String(event.sessionID ?? "");
@@ -882,6 +954,11 @@ export default Plugin.define({
         if (Array.isArray(event.background) && event.background.length > 0) return;
         if (!sessionID) return;
         await enqueueIdleDream(getPool(), sessionID);
+        telemetryScheduler?.requestIdleSync();
+        const scoreTimer = setTimeout(() => {
+          void scoreSessionMemoryHelp(getPool(), sessionID, { sourceId: insightSourceId }).catch(() => undefined);
+        }, 4_000);
+        scoreTimer.unref?.();
       } catch (error) {
         warnHook(error);
       }
@@ -940,6 +1017,13 @@ export default Plugin.define({
     const stopDreamScheduler = startDreamScheduler(getPool());
     const stopCouncilScheduler = startCouncilScheduler(getPool(), { messenger: councilMessenger });
     const stopOntologyScheduler = startOntologyScheduler(getPool());
+    telemetryScheduler = startTelemetryScheduler(getPool(), {
+      config: telemetryConfig,
+      sourceId: insightSourceId,
+      onTick: async () => {
+        await runInsightsMaintenance(getPool(), { telemetryConfig });
+      },
+    });
 
     // Inject a compact, scope-filtered briefing into each model request for granted agents.
     await ctx.session.hook("context", async (event) => {
@@ -989,6 +1073,7 @@ export default Plugin.define({
     });
 
     return async () => {
+      await telemetryScheduler?.stop().catch(() => undefined);
       await stopDreamScheduler().catch(() => undefined);
       await stopCouncilScheduler().catch(() => undefined);
       await stopOntologyScheduler().catch(() => undefined);

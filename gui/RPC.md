@@ -463,3 +463,12 @@ Dismissed notifications are not shown; read notifications stay in the list until
 - **Owner routing:** `council.ownerRouting` rules evaluated before any model call (write gateway, provenance, engine); matching candidates stay pending with one notification and skip Council models.
 - **Revisions/reconsideration:** automatic fresh-session fallback (`revision.autoFreshRevision`), revision provider defer/retry, terminal revision failure auto-rejects target; new-evidence reconsideration sweep over owner-only `council_reconsiderations` (cooldown/max/similarity configurable).
 - **Surfaces/tests:** CLI `council status|config|reset-circuit|retry-deferred|exceptions`; RPC methods listed above; GUI Council/Settings status/actions/editors; migration 015, schema 15, 41/41 RLS; `brain doctor` expects schema 15/41 RLS. `npm test` covers the v15 suite.
+## v16 telemetry & insights RPCs
+
+- `telemetry.sync` — `{ days?, db?, opencodeDbPath?, sourceId?, force? }` -> `{ summary }` (source-scoped, fingerprinted; manual trigger audited).
+- `telemetry.sources` — `{}` -> `{ sources: [{ source_id, hostname, db_path, last_checked_at, last_synced_at, last_source_bytes, last_error }] }`.
+- `telemetry.impact` — `{ days?, agent?, project?, sourceId? }` -> judge-aware Memory Help Score, components, judge coverage/agreement/misled, missed opportunities, outcomes, feedback totals, zero-hit queries, unused refs, byAgent, recent scored turns, and effective telemetry/judge/retention config.
+- `telemetry.sessionScore` — `{ sessionId }` -> `{ sessionId, scores:[{ outcome, score, confidence, heuristicOutcome, signals, judgeStatus, judgeUsage, judgeReason, judgeEvidenceRefs, feedback }], feedback }`.
+- `telemetry.feedback` — `{ sessionId, turnId?, verdict: "helped"|"not_helped", note? }` -> `{ feedback }` (owner-only, audited).
+
+Schema v16 adds `telemetry_sources`, `memory_retrieval_events`, `memory_help_scores`, `memory_insight_feedback`, and `source_id`/trigger/fingerprint columns on telemetry tables; all new tables are owner-only under RLS. `brain doctor` expects schema 16 and 45/45 RLS tables. GUI Analytics shows a "Memory Impact" panel with score/components/judge/missed/outcomes/recent turns and owner feedback buttons; `memory-judge.md` is installed alongside other hidden agents.

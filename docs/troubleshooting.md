@@ -124,3 +124,40 @@ Confirm the bundle was produced by this package (`manifest.json` format `second-
 - Paths in `opencode.json` use Windows separators; setup preserves and deduplicates them case-insensitively where it checks for existing GUI paths.
 - File mode bits (0600) are best-effort on Windows; protect `%LOCALAPPDATA%\second-brain` and `%USERPROFILE%\.config\opencode\brain.json` with appropriate NTFS permissions if other users share the machine.
 - If `npm` is only available as `npm.cmd`, setup handles this automatically; run `brain setup` from a normal PowerShell/CMD prompt rather than a restricted environment where `npm` is blocked.
+## Telemetry and Memory Impact
+
+### Telemetry is stale or auto-sync is not running
+
+Auto-sync is enabled by default and runs on plugin startup (delayed ~12s), every 15 minutes, and after session idle. Check:
+
+```bash
+brain telemetry sources
+brain telemetry config --json
+brain telemetry sync --force
+brain doctor
+```
+
+On a headless host without a local OpenCode SQLite DB, auto-sync skips quietly (expected). "Unchanged" syncs are normal when the OpenCode DB fingerprint has not changed. Verify `BRAIN_OPENCODE_DB` / `XDG_DATA_HOME` if OpenCode stores its DB elsewhere.
+
+### Memory Help Score is n/a or judge coverage is low
+
+The score needs at least 3 active sessions and 3 turns with retrieval hits by default. Judge coverage fills asynchronously via the scheduler (daily cap `telemetry.judge.maxCallsPerDay=200`, concurrency 1); judge rows can be pending briefly. Judge failures fall back to deterministic scoring and show under `judge.error`; `brain telemetry rescore` re-runs maintenance and pending judge jobs. If the hidden `memory-judge.md` agent or headless `opencode` CLI is unavailable, judge rows are skipped/error and deterministic fields remain valid.
+
+### Judge privacy / disabling or restricting it
+
+The judge sends bounded, redacted excerpts of the question, final answer, and top returned refs to `opencode-go/deepseek-v4.1-flash` (default effort) by default. Restrict or disable:
+
+```bash
+brain telemetry config --judge-exclude-scopes personal,finance,health --judge-max-sensitivity 3
+brain telemetry config --judge-enabled false
+```
+
+Every judge call is visible under `brain telemetry calls --days 7 --group-by feature` as `insight_judge`.
+
+### Missed opportunities look noisy
+
+Lexical/trigram matching is a suggestion, not proof; review `brain telemetry miss --days 7` candidate refs. Tighten prompts/AGENTS/skills when the same agents repeatedly skip memory, or add eval cases for recurring failures. Missed-opportunity rows are owner-only and idempotent per session/first message.
+
+### Retention: where did my insight rows go?
+
+Only when you explicitly set `telemetry.retentionDays > 0` do old observability rows prune (retrieval events, scores, feedback, sync runs). Default is `0` = keep forever. Memory items/pages/sources/ontology/Council data are never pruned by this setting.

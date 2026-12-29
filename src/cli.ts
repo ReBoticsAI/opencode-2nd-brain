@@ -16,6 +16,8 @@ import {
   type DreamsConfigPatch,
   type EmbeddingsProvider,
   type ModelsConfigPatch,
+  updateTelemetryConfig,
+  type TelemetryConfigPatch,
 } from "./core/config.ts";
 import { BrainError, errorMessage } from "./core/errors.ts";
 import { migrate, schemaVersion } from "./core/migrate.ts";
@@ -68,8 +70,17 @@ import { exploreOntologyFromNode, resolveOntologyGraphSeed } from "./core/ontolo
 import {
   formatTelemetrySummary,
   getTelemetrySummary,
+  listTelemetrySources,
   syncTelemetry,
 } from "./core/telemetry.ts";
+import {
+  formatMemoryImpact,
+  getMemoryImpact,
+  getSessionMemoryHelp,
+  recordInsightFeedback,
+  runInsightsMaintenance,
+  scoreSessionMemoryHelp,
+} from "./core/insights.ts";
 import {
   cancelDream,
   formatDreamRunSummary,
@@ -319,10 +330,25 @@ Memory
                                       LLM answer A/B lift vs memoryless baseline
 
 Sessions, telemetry & dreams
-  telemetry sync [--db <path>] [--json]
+  telemetry sync [--db <path>] [--force] [--source-id ID] [--json]
                                       Aggregate local OpenCode session telemetry into Postgres
-  telemetry summary [--days N] [--project <dir>] [--agent <id>] [--json]
+  telemetry summary [--days N] [--project <dir>] [--agent <id>] [--source-id ID] [--json]
                                       Show session/model/agent analytics from Postgres
+  telemetry impact [--days N] [--agent <id>] [--project <dir>] [--source-id ID] [--json]
+                                      Memory Help Score, judge coverage, missed opportunities, tuning signals
+  telemetry session <sessionId> [--json]
+                                      Per-turn memory help outcomes, signals, judge verdict, owner feedback
+  telemetry feedback <sessionId> <helped|not_helped> [--turn <turnId>] [--note <text>] [--json]
+                                      Record owner feedback for calibrating the score
+  telemetry rescore [--session <id>] [--db <path>] [--limit N] [--json]
+                                      Recompute deterministic scores + run pending judge/missed maintenance
+  telemetry miss [--session <id>] [--days N] [--json]
+                                      Show missed-opportunity flags and candidate matches
+  telemetry sources [--json]          List telemetry sync sources and last status
+  telemetry config [--auto-sync true|false] [--sync-interval-ms N] [--retention-days N]
+                   [--judge-enabled true|false] [--judge-model M] [--judge-mode all|ambiguous]
+                   [--judge-max-calls-per-day N] [--judge-max-sensitivity 1-4] [--json]
+                                      Read/update telemetry, judge and retention settings in brain.json
   dreams status [--json]              Show dream config, queue, running/recent runs
   dreams run [--session <id>] [--limit N] [--days N] [--all] [--archived] [--dry-run] [--json]
              [--db <path>] [--model <provider/model#variant>] [--agent <id>] [--timeout N]
@@ -421,8 +447,8 @@ async function cmdDoctor(): Promise<number> {
     const version = await schemaVersion(pool);
     checks.push({
       name: "schema",
-      ok: version >= 15,
-      detail: version >= 15 ? `version ${version}` : version >= 1 ? `version ${version} (expected 15; run: brain migrate)` : "not initialized (run: brain init)",
+      ok: version >= 16,
+      detail: version >= 16 ? `version ${version}` : version >= 1 ? `version ${version} (expected 16; run: brain migrate)` : "not initialized (run: brain init)",
     });
     const ext = await pool.query<{ extname: string; extversion: string }>(
       "SELECT extname, extversion FROM pg_extension WHERE extname IN ('vector', 'pg_trgm') ORDER BY extname",
@@ -446,7 +472,8 @@ async function cmdDoctor(): Promise<number> {
                           'council_revision_requests', 'page_drafts', 'owner_polish_requests',
                           'ontology_graph_nodes', 'ontology_graph_edges',
                           'ontology_graph_item_links', 'ontology_graph_page_links',
-                          'council_runtime_state', 'council_reconsiderations')
+                          'council_runtime_state', 'council_reconsiderations',
+                          'telemetry_sources', 'memory_retrieval_events', 'memory_help_scores', 'memory_insight_feedback')
         ORDER BY relname`,
     );
     const rlsEnabled = rls.rows.filter((row) => row.relrowsecurity).length;
@@ -456,8 +483,8 @@ async function cmdDoctor(): Promise<number> {
     const roleCount = Number(role.rows[0]?.count ?? 0);
     checks.push({
       name: "rls",
-      ok: rlsEnabled === 41 && roleCount === 2,
-      detail: `${rlsEnabled}/41 tables protected; brain_reader=${roleCount >= 1 ? "yes" : "no"}; graph_reader=${roleCount >= 2 ? "yes" : "no"}`,
+      ok: rlsEnabled === 45 && roleCount === 2,
+      detail: `${rlsEnabled}/45 tables protected; brain_reader=${roleCount >= 1 ? "yes" : "no"}; graph_reader=${roleCount >= 2 ? "yes" : "no"}`,
     });
     try {
       const graph = await getGraphStatus(pool);
@@ -542,6 +569,21 @@ async function cmdDoctor(): Promise<number> {
     });
   } catch (error) {
     checks.push({ name: "council", ok: false, detail: errorMessage(error) });
+  }
+  try {
+    const tc = config.telemetry;
+    const sources = await listTelemetrySources(pool!);
+    const latest = sources[0];
+    const checked = latest?.last_checked_at ? new Date(String(latest.last_checked_at)).getTime() : 0;
+    const stale = Boolean(tc.enabled && tc.autoSync && checked > 0 && Date.now() - checked > Math.max(tc.syncIntervalMs * 2, 300_000));
+    const sourceError = latest?.last_error ? String(latest.last_error) : "";
+    checks.push({
+      name: "telemetry",
+      ok: !stale && !sourceError,
+      detail: `auto-sync ${tc.autoSync ? "on" : "off"} every ${Math.round(tc.syncIntervalMs / 60000)}m; retention ${tc.retentionDays === 0 ? "forever" : tc.retentionDays + "d"}; judge ${tc.judge.enabled ? `${tc.judge.model} (${tc.judge.mode})` : "off"}; sources ${sources.length}${latest ? `; last checked ${formatWhen(latest.last_checked_at)}${sourceError ? `; error ${sourceError.slice(0, 120)}` : ""}` : "; none synced yet"}${stale ? "; stale (>2x interval)" : ""}`,
+    });
+  } catch (error) {
+    checks.push({ name: "telemetry", ok: false, detail: errorMessage(error) });
   }
   try {
     const calls = await queryModelCalls(pool!, { days: 1, limit: 1 });
@@ -2465,9 +2507,174 @@ async function cmdTelemetry(parsed: Parsed): Promise<void> {
   const pool = getPool();
   const sub = parsed.pos[1] || "summary";
   if (sub === "sync") {
-    const summary = await syncTelemetry(pool, { opencodeDbPath: str(parsed.flags, "db") });
+    const summary = await syncTelemetry(pool, {
+      opencodeDbPath: str(parsed.flags, "db"),
+      sourceId: str(parsed.flags, "source-id"),
+      trigger: "manual",
+      force: bool(parsed.flags, "force"),
+    });
     if (bool(parsed.flags, "json")) printJson(summary);
     else console.log(formatTelemetrySummary(summary));
+    return;
+  }
+  if (sub === "sources") {
+    const sources = await listTelemetrySources(pool);
+    if (bool(parsed.flags, "json")) printJson({ sources });
+    else if (sources.length === 0) console.log("No telemetry sources synced yet.");
+    else {
+      for (const s of sources) {
+        console.log(
+          `${String(s.source_id).padEnd(28)} last_synced=${formatWhen(s.last_synced_at)} last_checked=${formatWhen(s.last_checked_at)} sessions? bytes=${s.last_source_bytes ?? 0}${s.last_error ? ` error=${String(s.last_error).slice(0, 80)}` : ""}`,
+        );
+      }
+    }
+    return;
+  }
+  if (sub === "impact") {
+    const report = await getMemoryImpact(pool, {
+      days: int(parsed.flags, "days"),
+      agent: str(parsed.flags, "agent"),
+      project: str(parsed.flags, "project"),
+      sourceId: str(parsed.flags, "source-id"),
+    });
+    if (bool(parsed.flags, "json")) printJson(report);
+    else console.log(formatMemoryImpact(report));
+    return;
+  }
+  if (sub === "session") {
+    const sessionId = parsed.pos[2] || str(parsed.flags, "session");
+    if (!sessionId) throw new BrainError("invalid", "Usage: brain telemetry session <sessionId> [--json]");
+    const data = await getSessionMemoryHelp(pool, sessionId);
+    if (bool(parsed.flags, "json")) {
+      printJson(data);
+      return;
+    }
+    console.log(`Session ${sessionId}: ${data.scores.length} score(s)`);
+    for (const sc of data.scores) {
+      console.log(
+        `  ${sc.outcome} score=${sc.score} conf=${sc.confidence} heuristic=${sc.heuristicOutcome}/${sc.heuristicScore} judge=${sc.judgeStatus}${sc.judgeUsage ? `/${sc.judgeUsage}:${sc.judgeHelpfulness}` : ""} turn=${sc.turnId ?? "-"} agent=${sc.agent || "-"}`,
+      );
+      if (sc.judgeReason) console.log(`    judge reason: ${sc.judgeReason}`);
+      const cited = Array.isArray(sc.signals?.citedRefs) ? sc.signals.citedRefs.length : 0;
+      const overlap = Array.isArray(sc.signals?.overlapTerms) ? sc.signals.overlapTerms : [];
+      const follow = Array.isArray(sc.signals?.followupTools) ? sc.signals.followupTools.length : 0;
+      console.log(`    signals: cited=${cited} overlap=${overlap.length}${overlap.length ? `(${overlap.slice(0, 5).join(",")})` : ""} followup=${follow}${sc.feedback?.length ? ` feedback=${sc.feedback[sc.feedback.length - 1].verdict}` : ""}`);
+      if (Array.isArray(sc.signals?.candidateRefs) && sc.signals.candidateRefs.length > 0) {
+        console.log(`    missed candidates: ${sc.signals.candidateRefs.slice(0, 3).map((r: any) => r.title || r.id).join("; ")}`);
+      }
+    }
+    if (data.feedback?.length) {
+      console.log("Owner feedback:");
+      for (const f of data.feedback.slice(0, 10)) {
+        console.log(`  ${formatWhen(f.created_at)} ${f.verdict}${f.note ? ` — ${f.note}` : ""}`);
+      }
+    }
+    return;
+  }
+  if (sub === "feedback") {
+    const sessionId = parsed.pos[2] || str(parsed.flags, "session");
+    const verdict = parsed.pos[3] || str(parsed.flags, "verdict");
+    if (!sessionId || !verdict) {
+      throw new BrainError("invalid", "Usage: brain telemetry feedback <sessionId> <helped|not_helped> [--turn id] [--note text]");
+    }
+    const feedback = await recordInsightFeedback(pool, {
+      sessionId,
+      verdict,
+      turnId: str(parsed.flags, "turn") ?? null,
+      note: str(parsed.flags, "note"),
+      actor: OWNER_AGENT_ID,
+    });
+    if (bool(parsed.flags, "json")) printJson({ feedback });
+    else console.log(`Recorded ${String(feedback.verdict)} feedback for ${sessionId}`);
+    return;
+  }
+  if (sub === "rescore") {
+    const sessionId = parsed.pos[2] || str(parsed.flags, "session");
+    if (sessionId) {
+      const result = await scoreSessionMemoryHelp(pool, sessionId, {
+        sourceId: str(parsed.flags, "source-id"),
+        dbPath: str(parsed.flags, "db"),
+      });
+      if (bool(parsed.flags, "json")) printJson(result);
+      else console.log(`Rescored ${result.sessionId}: ${result.turns} turn(s), ${result.pendingJudge} pending judge`);
+      return;
+    }
+    const result = await runInsightsMaintenance(pool, {
+      dbPath: str(parsed.flags, "db"),
+      scoreLimit: int(parsed.flags, "limit"),
+    });
+    if (bool(parsed.flags, "json")) printJson(result);
+    else {
+      console.log(
+        `Maintenance: scored ${result.scoredSessions} session(s); judge ok=${result.judge.ok} errors=${result.judge.errors} skipped=${result.judge.skipped}${result.judge.capReached ? " (daily cap reached)" : ""}; missed evaluated=${result.missed.evaluated} flagged=${result.missed.flagged}`,
+      );
+    }
+    return;
+  }
+  if (sub === "miss") {
+    const sessionId = parsed.pos[2] || str(parsed.flags, "session");
+    if (sessionId) {
+      const data = await getSessionMemoryHelp(pool, sessionId);
+      const rows = data.scores.filter((sc: any) => sc.outcome === "missed_opportunity" || sc.outcome === "no_retrieval" || sc.heuristicOutcome === "missed_opportunity");
+      if (bool(parsed.flags, "json")) printJson({ sessionId, rows });
+      else if (rows.length === 0) console.log(`No missed-opportunity flags for ${sessionId}.`);
+      else for (const sc of rows) console.log(`  ${sc.outcome} turn=${sc.turnId} prompt=${String(sc.signals?.promptExcerpt ?? "").slice(0, 120)} candidates=${(sc.signals?.candidateRefs ?? []).slice(0, 3).map((r: any) => r.title || r.id).join("; ")}`);
+      return;
+    }
+    const report = await getMemoryImpact(pool, { days: int(parsed.flags, "days"), agent: str(parsed.flags, "agent"), project: str(parsed.flags, "project") });
+    if (bool(parsed.flags, "json")) printJson({ missedOpportunity: report.missedOpportunity, recent: report.recentSessions.filter((s: any) => s.outcome === "missed_opportunity") });
+    else {
+      console.log(`Missed opportunities: ${report.missedOpportunity.sessions} session(s) in last ${report.filters.days} day(s) (${report.missedOpportunity.rate === null ? "n/a" : Math.round(report.missedOpportunity.rate * 100) + "% of active sessions"})`);
+      for (const s of report.recentSessions.filter((r: any) => r.outcome === "missed_opportunity").slice(0, 10)) {
+        console.log(`  ${s.sessionId} [${s.agent}] prompt=${String(s.signals?.promptExcerpt ?? "").slice(0, 120)} candidates=${(s.signals?.candidateRefs ?? []).slice(0, 3).map((r: any) => r.title || r.id).join("; ")}`);
+      }
+    }
+    return;
+  }
+  if (sub === "config") {
+    const flags = parsed.flags;
+    const boolOpt = (name: string): boolean | undefined => {
+      if (!flags.has(name)) return undefined;
+      const raw = flags.get(name);
+      if (raw === true) return true;
+      const v = String(raw).trim().toLowerCase();
+      if (["true", "1", "yes", "on"].includes(v)) return true;
+      if (["false", "0", "no", "off"].includes(v)) return false;
+      throw new BrainError("invalid", `--${name} must be true or false.`);
+    };
+    const patch: TelemetryConfigPatch = {};
+    const judge: NonNullable<TelemetryConfigPatch["judge"]> = {};
+    if (flags.has("enabled")) patch.enabled = boolOpt("enabled");
+    if (flags.has("auto-sync")) patch.autoSync = boolOpt("auto-sync");
+    if (flags.has("sync-on-startup")) patch.syncOnStartup = boolOpt("sync-on-startup");
+    if (flags.has("sync-interval-ms")) patch.syncIntervalMs = int(flags, "sync-interval-ms");
+    if (flags.has("idle-sync-delay-ms")) patch.idleSyncDelayMs = int(flags, "idle-sync-delay-ms");
+    if (flags.has("min-idle-gap-ms")) patch.minIdleSyncGapMs = int(flags, "min-idle-gap-ms");
+    if (flags.has("source-id")) patch.sourceId = str(flags, "source-id") ?? "";
+    if (flags.has("retention-days")) patch.retentionDays = int(flags, "retention-days");
+    if (flags.has("judge-enabled")) judge.enabled = boolOpt("judge-enabled");
+    if (flags.has("judge-model")) judge.model = str(flags, "judge-model");
+    if (flags.has("judge-agent")) judge.agent = str(flags, "judge-agent");
+    if (flags.has("judge-mode")) judge.mode = (str(flags, "judge-mode") as "all" | "ambiguous");
+    if (flags.has("judge-timeout-ms")) judge.timeoutMs = int(flags, "judge-timeout-ms");
+    if (flags.has("judge-max-calls-per-day")) judge.maxCallsPerDay = int(flags, "judge-max-calls-per-day");
+    if (flags.has("judge-max-sensitivity")) judge.maxSensitivity = int(flags, "judge-max-sensitivity");
+    if (flags.has("judge-exclude-scopes")) judge.excludeScopes = csvList(flags, "judge-exclude-scopes") ?? [];
+    if (Object.keys(judge).length > 0) patch.judge = judge;
+    if (Object.keys(patch).length === 0) {
+      const cfg = loadConfig().telemetry;
+      if (bool(flags, "json")) printJson(cfg);
+      else console.log(JSON.stringify(cfg, null, 2));
+      return;
+    }
+    const updated = updateTelemetryConfig(patch, loadConfig().configPath);
+    if (bool(flags, "json")) printJson(updated);
+    else {
+      console.log("Telemetry configuration updated:");
+      console.log(`  auto-sync=${updated.autoSync} startup=${updated.syncOnStartup} intervalMs=${updated.syncIntervalMs} idleDelayMs=${updated.idleSyncDelayMs} retentionDays=${updated.retentionDays === 0 ? "forever" : updated.retentionDays}`);
+      console.log(`  judge enabled=${updated.judge.enabled} model=${updated.judge.model} mode=${updated.judge.mode} maxCallsPerDay=${updated.judge.maxCallsPerDay} maxSensitivity=${updated.judge.maxSensitivity} excludeScopes=${updated.judge.excludeScopes.join(",") || "(none)"}`);
+      if (updated.envOverrides.length > 0) console.log(`  environment overrides active: ${updated.envOverrides.join(", ")}`);
+    }
     return;
   }
   if (sub === "summary") {
@@ -2475,6 +2682,7 @@ async function cmdTelemetry(parsed: Parsed): Promise<void> {
       days: int(parsed.flags, "days"),
       project: str(parsed.flags, "project"),
       agent: str(parsed.flags, "agent"),
+      sourceId: str(parsed.flags, "source-id"),
     });
     if (bool(parsed.flags, "json")) {
       printJson(data);
@@ -2534,6 +2742,14 @@ async function cmdTelemetry(parsed: Parsed): Promise<void> {
       console.log(
         `  last sync: ${at} UTC | ${view.lastSync.sessions} sessions (${view.lastSync.top_level_sessions} top-level, ${view.lastSync.subagent_sessions} subagents)`,
       );
+    }
+    try {
+      const tc = loadConfig().telemetry;
+      console.log(
+        `  telemetry: auto-sync=${tc.autoSync ? "on" : "off"} every ${Math.round(tc.syncIntervalMs / 60000)}m; retention=${tc.retentionDays === 0 ? "forever" : tc.retentionDays + "d"}; judge=${tc.judge.enabled ? `${tc.judge.model} (${tc.judge.mode})` : "off"}`,
+      );
+    } catch {
+      // config summary optional
     }
     const s = view.stats;
     console.log(
@@ -2623,7 +2839,10 @@ async function cmdTelemetry(parsed: Parsed): Promise<void> {
     else console.log(`Backfilled ${res.inserted} model call(s) across ${res.runsUpdated} Council run(s).`);
     return;
   }
-  throw new BrainError("invalid", `Unknown telemetry subcommand: ${sub}. Use telemetry sync|summary|calls|backfill.`);
+  throw new BrainError(
+    "invalid",
+    "Unknown telemetry subcommand: " + sub + ". Use telemetry sync|summary|impact|session|feedback|rescore|miss|sources|config|calls|backfill.",
+  );
 }
 
 function formatWhen(value: unknown): string {
@@ -3331,6 +3550,7 @@ async function cmdSetup(parsed: Parsed): Promise<number> {
     console.log(`  System 1 triage: ${result.triageEnabled ? "enabled (OpenCode Go Jev)" : "disabled"}`);
     console.log(`  Desktop GUI:     ${result.guiEnabled ? "enabled" : "disabled (TUI/CLI core still installed)"}`);
     console.log("  Council privacy default: OFF - all scopes and sensitivity levels (up to 4) may be sent to your configured model provider unless you add owner-routing rules or narrow council.auto.allowedScopes. Secrets are redacted before model calls.");
+    console.log("  Memory judge: enabled by default on scored retrieval turns using opencode-go/deepseek-v4.1-flash (default effort) with bounded/redacted excerpts. Configure or disable with: brain telemetry config --judge-enabled false ...");
     if (result.warnings.length) {
       console.log("Warnings:");
       for (const warning of result.warnings) console.log(`  - ${warning}`);

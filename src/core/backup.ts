@@ -193,7 +193,7 @@ export async function createBackup(options: CreateBackupOptions = {}): Promise<C
     const agentsDir = join(paths.opencodeDir, "agents");
     if (existsSync(agentsDir)) {
       for (const name of readdirSync(agentsDir)) {
-        if (/^(council-.*|dreamer|ontology-builder)\.md$/.test(name)) {
+        if (/^(council-.*|dreamer|ontology-builder|memory-judge)\.md$/.test(name)) {
           candidates.push([join(agentsDir, name), `agents/${name}`]);
         }
       }
@@ -217,7 +217,7 @@ export async function createBackup(options: CreateBackupOptions = {}): Promise<C
   const manifest: BackupManifest = {
     format: "second-brain-backup-v1",
     createdAt: new Date().toISOString(),
-    appVersion: options.appVersion || "0.1.0",
+    appVersion: options.appVersion || "0.2.0",
     schemaVersion: querySchemaVersion(ctx, user, db, runner),
     database: db,
     user,

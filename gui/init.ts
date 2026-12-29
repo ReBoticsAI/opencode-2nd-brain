@@ -2861,7 +2861,7 @@ export default plugin.defineWindow((ctx: any) => {
     }
     if (!ok) return;
     await runAction("Syncing telemetry", async () => {
-      const res = await rpc("telemetry.sync", { days: telDays }, { timeout: 240 });
+      const res = await rpc("telemetry.sync", { days: telDays, force: true }, { timeout: 240 });
       assertOk(res);
       const j = isObj(res.json) ? res.json : {};
       const s = isObj(j.summary) ? j.summary : j;
@@ -8509,10 +8509,152 @@ export default plugin.defineWindow((ctx: any) => {
       .catch((err: any) => ({ sessions: [], error: errText(err) }));
   }
 
-  function renderTelFilters(view: any, s: any): any {
+  function loadMemoryImpact(params: any): Promise<any> {
+    return rpcData("telemetry.impact", params);
+  }
+
+  async function sendInsightFeedback(sessionId: string, verdict: "helped" | "not_helped", turnId?: string | null): Promise<void> {
+    await runAction("Saving memory feedback", async () => {
+      const input: any = { sessionId, verdict };
+      if (turnId) input.turnId = turnId;
+      const res = await rpc("telemetry.feedback", input, { timeout: 30 });
+      assertOk(res);
+      invalidatePrefix("telemetry.impact");
+      invalidatePrefix("telemetry.sessionScore");
+      changed.Fire();
+      setNotice(verdict === "helped" ? "Marked: memory helped" : "Marked: memory did not help");
+    });
+  }
+
+  function renderMemoryImpactCard(view: any, ie: any): any {
+    const data = ie && ie.data ? ie.data : null;
+    const kids: any[] = [];
+    const scoreLabel = data && data.score !== null && data.score !== undefined ? `${data.score}/100` : "n/a";
+    const headBadges: any[] = [badgeEl("heuristic", "subtle")];
+    if (data && data.telemetry) {
+      headBadges.push(badgeEl(data.telemetry.autoSync ? "auto-sync on" : "auto-sync off", data.telemetry.autoSync ? "accent" : "neutral"));
+      if (data.telemetry.judge && data.telemetry.judge.enabled) headBadges.push(badgeEl("judge " + String(data.telemetry.judge.model || "").replace(/^.*\//, ""), "subtle"));
+    }
+    kids.push(sectionHeader("Memory Impact", headBadges));
+    if (ie && ie.error && !data) {
+      kids.push(ui.text(`telemetry.impact failed (${ie.error})`, { size: 11, color: "status-danger-strong" }));
+      return card(kids);
+    }
+    if (!data) {
+      kids.push(inlineLoading("Loading memory impact..."));
+      return card(kids);
+    }
+    if (ie.error) kids.push(staleBanner(view, ie.error, ["telemetry.impact:" + JSON.stringify(telParams())]));
+    if (ie.loading) kids.push(inlineLoading("Refreshing memory impact..."));
+    const comp = isObj(data.components) ? data.components : {};
+    const j = isObj(data.judge) ? data.judge : {};
+    const miss = isObj(data.missedOpportunity) ? data.missedOpportunity : {};
+    const out = isObj(data.outcomes) ? data.outcomes : {};
+    const fb = isObj(data.feedback) ? data.feedback : {};
+    const tc = isObj(data.telemetry) ? data.telemetry : {};
+    const pctText = (v: any) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? "n/a" : Math.round(Number(v) * 100) + "%");
+    kids.push(
+      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        badgeEl(`Memory Help Score: ${scoreLabel}`, data.score === null || data.score === undefined ? "subtle" : "accent"),
+        badgeEl(`deterministic: ${data.deterministicScore === null || data.deterministicScore === undefined ? "n/a" : data.deterministicScore + "/100"}`, "subtle"),
+        badgeEl(`judge coverage ${pctText(j.coverage)} (${fmtNum(Number(j.judged || 0))}/${fmtNum(Number(j.eligible || 0))})`, "neutral"),
+        badgeEl(`judge help ${pctText(j.helpRate)}`, "neutral"),
+        badgeEl(`agreement ${pctText(j.agreement)}`, "neutral"),
+        Number(j.misledCount || 0) > 0 ? badgeEl(`${fmtNum(Number(j.misledCount))} misled`, "danger") : null,
+        Number(miss.sessions || 0) > 0 ? badgeEl(`${fmtNum(Number(miss.sessions))} missed opportunities`, "warning") : null,
+        Number(fb.total || 0) > 0 ? badgeEl(`feedback ${fmtNum(Number(fb.helped || 0))} helped / ${fmtNum(Number(fb.notHelped || 0))} not`, "subtle") : null,
+      ].filter(Boolean))
+    );
+    if (data.sampleWarning) {
+      kids.push(ui.text(String(data.sampleWarning), { size: 11, color: "status-warning" }));
+    }
+    kids.push(
+      ui.text(
+        `Adoption ${pctText(comp.adoptionRate)} (${fmtNum(Number(comp.sessionsWithRetrieval || 0))}/${fmtNum(Number(comp.activeSessions || 0))} sessions) · Retrieval success ${pctText(comp.retrievalSuccessRate)} (${fmtNum(Number(comp.hitEvents || 0))}/${fmtNum(Number(comp.retrievalEvents || 0))} events) · Help rate ${pctText(comp.helpRate)} (${fmtNum(Number(comp.helpTurns || 0))}/${fmtNum(Number(comp.turnsWithHits || 0))} turns)`,
+        { size: 12, color: "text-base" }
+      )
+    );
+    kids.push(
+      ui.text(
+        `Judge: ${tc.judge && tc.judge.enabled ? `${String(tc.judge.model)} (${String(tc.judge.mode)})` : "disabled"}; judged ${fmtNum(Number(j.judged || 0))}, pending ${fmtNum(Number(j.pending || 0))}, errors ${fmtNum(Number(j.error || 0))}, skipped ${fmtNum(Number(j.skipped || 0))}. Auto-sync ${tc.autoSync ? "on" : "off"} every ${Math.round(Number(tc.syncIntervalMs || 0) / 60000)}m; retention ${Number(tc.retentionDays || 0) === 0 ? "forever" : Number(tc.retentionDays) + " days"}.`,
+        { size: 11, color: "text-weak" }
+      )
+    );
+    kids.push(
+      ui.text(
+        `Outcomes: helped=${fmtNum(Number(out.helped || 0))} unused=${fmtNum(Number(out.retrieved_unused || 0))} misled=${fmtNum(Number(out.misled || 0))} no_hits=${fmtNum(Number(out.no_hits || 0))} error=${fmtNum(Number(out.error || 0))} missed=${fmtNum(Number(out.missed_opportunity || 0))} no_retrieval=${fmtNum(Number(out.no_retrieval || 0))}`,
+        { size: 11, color: "text-weak", selectable: true }
+      )
+    );
+    const zero = Array.isArray(data.zeroHitQueries) ? data.zeroHitQueries : [];
+    if (zero.length) {
+      kids.push(ui.text("Zero-hit queries: " + zero.slice(0, 6).map((q: any) => `"${String(q.query).slice(0, 60)}" (${q.count})`).join("; "), { size: 11, color: "text-weak", maxLines: 3 }));
+    }
+    const unused = Array.isArray(data.unusedRefs) ? data.unusedRefs : [];
+    if (unused.length) {
+      kids.push(ui.text("Most returned but unused: " + unused.slice(0, 6).map((r: any) => `${String(r.title).slice(0, 50)} (${r.count})`).join("; "), { size: 11, color: "text-weak", maxLines: 3 }));
+    }
+    const agents = Array.isArray(data.byAgent) ? data.byAgent : [];
+    if (agents.length) {
+      kids.push(ui.text("By agent:", { size: 11, weight: "semibold", color: "text-weak", pt: 2 }));
+      for (const a of agents.slice(0, 10)) {
+        const ac = isObj(a.components) ? a.components : {};
+        kids.push(
+          ui.text(
+            `${String(a.agent || "(unknown)").padEnd(14)} score=${a.score ?? "n/a"} help=${pctText(ac.helpRate)} success=${pctText(ac.retrievalSuccessRate)} adoption=${pctText(ac.adoptionRate)} missed=${fmtNum(Number((a.missedOpportunity || {}).sessions || 0))}`,
+            { size: 11, color: "text-weak", mono: true, truncate: true, selectable: true }
+          )
+        );
+      }
+    }
+    const recent = Array.isArray(data.recentSessions) ? data.recentSessions : [];
+    if (recent.length) {
+      kids.push(ui.text("Recent scored turns:", { size: 11, weight: "semibold", color: "text-weak", pt: 2 }));
+      for (const sc of recent.slice(0, 12)) {
+        const outcomeTone =
+          sc.outcome === "helped" ? "success" : sc.outcome === "misled" || sc.outcome === "error" ? "danger" : sc.outcome === "missed_opportunity" || sc.outcome === "retrieved_unused" ? "warning" : "subtle";
+        const already = sc.feedback && sc.feedback.verdict ? String(sc.feedback.verdict) : "";
+        kids.push(
+          ui.col({ w: "full", pad: 7, gap: 3, fill: "bg-weak", radius: 6 }, [
+            ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+              badgeEl(String(sc.outcome || "unknown").replace(/_/g, " "), outcomeTone),
+              sc.agent ? badgeEl(String(sc.agent), "subtle") : null,
+              ui.text(idShort(String(sc.sessionId || "")) + (sc.turnId ? ` / ${idShort(String(sc.turnId))}` : ""), { size: 11, color: "text-weaker", mono: true }),
+              ui.text(`score ${Number(sc.score || 0).toFixed(2)} · heuristic ${String(sc.heuristicOutcome || "")}`, { size: 10, color: "text-weaker", noWrap: true }),
+              sc.judgeStatus && sc.judgeStatus !== "none" ? badgeEl(`judge ${sc.judgeStatus}${sc.judgeUsage ? ":" + sc.judgeUsage : ""}`, sc.judgeStatus === "error" ? "danger" : "neutral") : null,
+              ui.spacer(),
+              ui.button({
+                text: "Helped",
+                size: "small",
+                variant: already === "helped" ? "primary" : "outline",
+                disabled: !!busyAction,
+                onPress: view.Handler(() => sendInsightFeedback(String(sc.sessionId || ""), "helped", sc.turnId || null)),
+              }),
+              ui.button({
+                text: "Didn't help",
+                size: "small",
+                variant: already === "not_helped" ? "primary" : "outline",
+                disabled: !!busyAction,
+                onPress: view.Handler(() => sendInsightFeedback(String(sc.sessionId || ""), "not_helped", sc.turnId || null)),
+              }),
+            ].filter(Boolean)),
+            sc.judgeReason ? ui.text("Judge: " + String(sc.judgeReason), { size: 11, color: "text-weak", maxLines: 2 }) : null,
+            sc.outcome === "missed_opportunity" && sc.signals && sc.signals.promptExcerpt
+              ? ui.text(`Missed prompt: "${String(sc.signals.promptExcerpt).slice(0, 120)}"`, { size: 11, color: "text-weak", maxLines: 2 })
+              : null,
+          ].filter(Boolean))
+        );
+      }
+      if (recent.length > 12) kids.push(ui.text(`Showing 12 of ${recent.length} recent scored turns.`, { size: 10, color: "text-weaker" }));
+    }
+    return card(kids);
+  }
+
+  function renderTelFilters(view: any, s: any, imp?: any): any {
     const projects: string[] = s && s.filters ? s.filters.projects : [];
     const agents: string[] = s && s.filters ? s.filters.agents : [];
     const lastSync = s && s.lastSync ? pick(s.lastSync, ["finished_at", "finishedAt", "completed_at", "completedAt", "synced_at", "syncedAt", "started_at", "startedAt", "at", "created_at", "createdAt"]) : null;
+    const tc = imp && isObj(imp.telemetry) ? imp.telemetry : null;
     return ui.col({ w: "full", gap: 6 }, [
       ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
         ui.select({
@@ -8555,7 +8697,11 @@ export default plugin.defineWindow((ctx: any) => {
           onPress: view.Handler(() => syncTelemetryFlow()),
         }),
       ]),
-      ui.text(lastSync ? `Last sync: ${fmtDateTime(lastSync)}` : "Last sync: never (run Sync now to populate analytics)", { size: 11, color: "text-weaker" }),
+      ui.text(
+        (lastSync ? `Last sync: ${fmtDateTime(lastSync)}` : "Last sync: never (run Sync now to populate analytics)") +
+          (tc ? ` · auto-sync ${tc.autoSync ? "on" : "off"} every ${Math.round(Number(tc.syncIntervalMs || 0) / 60000)}m · retention ${Number(tc.retentionDays || 0) === 0 ? "forever" : Number(tc.retentionDays) + "d"} · judge ${tc.judge && tc.judge.enabled ? String(tc.judge.model) : "off"}` : ""),
+        { size: 11, color: "text-weaker" }
+      ),
     ]);
   }
 
@@ -8567,6 +8713,7 @@ export default plugin.defineWindow((ctx: any) => {
     const qe = ensure(qk, () => loadTelSessions(params));
     const cfe = ensure("telemetry.calls:feature:" + telDays, () => loadModelCalls("feature"));
     const cme = ensure("telemetry.calls:model:" + telDays, () => loadModelCalls("model"));
+    const ie = ensure("telemetry.impact:" + JSON.stringify(params), () => loadMemoryImpact(params));
     if (!se.data && se.error) {
       return ui.col({ w: "full", grow: 1, minH: 0, gap: 8, px: 12, pt: 12 }, [
         renderTelFilters(view, null),
@@ -8582,7 +8729,7 @@ export default plugin.defineWindow((ctx: any) => {
     const s = se.data;
     const st = s.stats;
     const kids: any[] = [];
-    kids.push(renderTelFilters(view, s));
+    kids.push(renderTelFilters(view, s, ie.data));
     if (se.error) kids.push(staleBanner(view, se.error, [sk]));
     if (se.loading) kids.push(inlineLoading("Refreshing telemetry…"));
 
@@ -8605,6 +8752,8 @@ export default plugin.defineWindow((ctx: any) => {
         L.contentW
       )
     );
+
+    kids.push(renderMemoryImpactCard(view, ie));
 
     // Daily activity charts
     const byDay = s.byDay || [];

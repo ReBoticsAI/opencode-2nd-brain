@@ -33,6 +33,50 @@ export const DEFAULT_DREAMS_CONFIG: DreamsConfig = {
   pollMs: 60_000,
 };
 
+export interface TelemetryJudgeConfig {
+  enabled: boolean;
+  model: string;
+  agent: string;
+  mode: "all" | "ambiguous";
+  timeoutMs: number;
+  maxCallsPerDay: number;
+  maxSensitivity: number;
+  excludeScopes: string[];
+}
+
+export interface TelemetryConfig {
+  enabled: boolean;
+  autoSync: boolean;
+  syncOnStartup: boolean;
+  syncIntervalMs: number;
+  idleSyncDelayMs: number;
+  minIdleSyncGapMs: number;
+  sourceId: string;
+  retentionDays: number;
+  judge: TelemetryJudgeConfig;
+}
+
+export const DEFAULT_TELEMETRY_CONFIG: TelemetryConfig = {
+  enabled: true,
+  autoSync: true,
+  syncOnStartup: true,
+  syncIntervalMs: 900_000,
+  idleSyncDelayMs: 5_000,
+  minIdleSyncGapMs: 60_000,
+  sourceId: "",
+  retentionDays: 0,
+  judge: {
+    enabled: true,
+    model: "opencode-go/deepseek-v4.1-flash",
+    agent: "memory-judge",
+    mode: "all",
+    timeoutMs: 60_000,
+    maxCallsPerDay: 200,
+    maxSensitivity: 4,
+    excludeScopes: [],
+  },
+};
+
 export interface BrainConfig {
   databaseUrl: string;
   /** Compatibility aliases derived from the active embeddings provider. */
@@ -44,6 +88,7 @@ export interface BrainConfig {
   configPath: string;
   dreams: DreamsConfig;
   council: CouncilConfig;
+  telemetry: TelemetryConfig;
 }
 
 export type ModelProvider = "opencode-go" | "local";
@@ -410,6 +455,88 @@ function cleanAgent(value: unknown, fallback: string): string {
   if (typeof value !== "string") return fallback;
   const trimmed = value.trim();
   return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(trimmed) ? trimmed : fallback;
+}
+
+function cleanScopeList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) {
+    const slug = String(item ?? "").trim().toLowerCase();
+    if (slug && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(slug) && !out.includes(slug)) out.push(slug);
+  }
+  return out;
+}
+
+function cleanSourceId(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(trimmed) ? trimmed : "";
+}
+
+export function resolveTelemetryConfig(file: BrainConfigFile = {}): TelemetryConfig {
+  const saved = savedObject(file.telemetry);
+  const savedJudge = savedObject(saved.judge);
+  const d = DEFAULT_TELEMETRY_CONFIG;
+  const modeRaw = String(process.env.BRAIN_INSIGHT_JUDGE_MODE || savedJudge.mode || d.judge.mode).trim().toLowerCase();
+  return {
+    enabled: envBoolean("BRAIN_TELEMETRY_ENABLED") ?? clampBool(saved.enabled, d.enabled),
+    autoSync: envBoolean("BRAIN_TELEMETRY_AUTO_SYNC") ?? clampBool(saved.autoSync, d.autoSync),
+    syncOnStartup: envBoolean("BRAIN_TELEMETRY_SYNC_ON_STARTUP") ?? clampBool(saved.syncOnStartup, d.syncOnStartup),
+    syncIntervalMs: clampInt(
+      envNumber("BRAIN_TELEMETRY_SYNC_INTERVAL_MS") ?? saved.syncIntervalMs,
+      d.syncIntervalMs,
+      60_000,
+      86_400_000,
+    ),
+    idleSyncDelayMs: clampInt(
+      envNumber("BRAIN_TELEMETRY_IDLE_SYNC_DELAY_MS") ?? saved.idleSyncDelayMs,
+      d.idleSyncDelayMs,
+      0,
+      600_000,
+    ),
+    minIdleSyncGapMs: clampInt(
+      envNumber("BRAIN_TELEMETRY_MIN_IDLE_GAP_MS") ?? saved.minIdleSyncGapMs,
+      d.minIdleSyncGapMs,
+      0,
+      86_400_000,
+    ),
+    sourceId: cleanSourceId(process.env.BRAIN_TELEMETRY_SOURCE_ID) || cleanSourceId(saved.sourceId),
+    retentionDays: clampInt(
+      envNumber("BRAIN_TELEMETRY_RETENTION_DAYS") ?? saved.retentionDays,
+      d.retentionDays,
+      0,
+      36_500,
+    ),
+    judge: {
+      enabled: envBoolean("BRAIN_INSIGHT_JUDGE_ENABLED") ?? clampBool(savedJudge.enabled, d.judge.enabled),
+      model: cleanModel(process.env.BRAIN_INSIGHT_JUDGE_MODEL || savedJudge.model, d.judge.model),
+      agent: cleanAgent(process.env.BRAIN_INSIGHT_JUDGE_AGENT || savedJudge.agent, d.judge.agent),
+      mode: modeRaw === "ambiguous" ? "ambiguous" : "all",
+      timeoutMs: clampInt(
+        envNumber("BRAIN_INSIGHT_JUDGE_TIMEOUT_MS") ?? savedJudge.timeoutMs,
+        d.judge.timeoutMs,
+        5_000,
+        300_000,
+      ),
+      maxCallsPerDay: clampInt(
+        envNumber("BRAIN_INSIGHT_JUDGE_MAX_CALLS_PER_DAY") ?? savedJudge.maxCallsPerDay,
+        d.judge.maxCallsPerDay,
+        0,
+        100_000,
+      ),
+      maxSensitivity: clampInt(
+        envNumber("BRAIN_INSIGHT_JUDGE_MAX_SENSITIVITY") ?? savedJudge.maxSensitivity,
+        d.judge.maxSensitivity,
+        1,
+        4,
+      ),
+      excludeScopes: cleanScopeList(
+        process.env.BRAIN_INSIGHT_JUDGE_EXCLUDE_SCOPES !== undefined
+          ? String(process.env.BRAIN_INSIGHT_JUDGE_EXCLUDE_SCOPES).split(",")
+          : savedJudge.excludeScopes,
+      ),
+    },
+  };
 }
 
 export function resolveDreamsConfig(file: BrainConfigFile = {}): DreamsConfig {
@@ -1013,6 +1140,7 @@ export function loadConfig(): BrainConfig {
     configPath,
     dreams: resolveDreamsConfig(file),
     council,
+    telemetry: resolveTelemetryConfig(file),
   };
 }
 
@@ -1756,3 +1884,174 @@ export function updateCouncilConfig(
     configChanged: JSON.stringify(effective) !== JSON.stringify(current),
   };
 }
+
+export interface TelemetryConfigPatch {
+  enabled?: boolean;
+  autoSync?: boolean;
+  syncOnStartup?: boolean;
+  syncIntervalMs?: number;
+  idleSyncDelayMs?: number;
+  minIdleSyncGapMs?: number;
+  sourceId?: string;
+  retentionDays?: number;
+  judge?: Partial<TelemetryJudgeConfig>;
+}
+
+export function updateTelemetryConfig(
+  patch: TelemetryConfigPatch,
+  configPath = defaultConfigPath(),
+): TelemetryConfig & { configPath: string; envOverrides: string[] } {
+  const configFile = readConfigFile(configPath);
+  const current = resolveTelemetryConfig(configFile);
+  const saved = savedObject(configFile.telemetry);
+  const savedJudge = savedObject(saved.judge);
+  const envOverrides: string[] = [];
+  const next: TelemetryConfig = {
+    ...current,
+    judge: { ...current.judge, excludeScopes: [...current.judge.excludeScopes] },
+  };
+
+  const requireBool = (value: unknown, name: string): boolean => {
+    if (typeof value !== "boolean") throw new BrainError("invalid", `${name} must be true or false.`);
+    return value;
+  };
+  const requireNum = (value: unknown, name: string, min: number, max: number): number => {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < min || n > max) {
+      throw new BrainError("invalid", `${name} must be a number between ${min} and ${max}.`);
+    }
+    return Math.floor(n);
+  };
+
+  if (patch.enabled !== undefined) {
+    next.enabled = requireBool(patch.enabled, "telemetry.enabled");
+    if (process.env.BRAIN_TELEMETRY_ENABLED !== undefined) envOverrides.push("BRAIN_TELEMETRY_ENABLED");
+  }
+  if (patch.autoSync !== undefined) {
+    next.autoSync = requireBool(patch.autoSync, "telemetry.autoSync");
+    if (process.env.BRAIN_TELEMETRY_AUTO_SYNC !== undefined) envOverrides.push("BRAIN_TELEMETRY_AUTO_SYNC");
+  }
+  if (patch.syncOnStartup !== undefined) {
+    next.syncOnStartup = requireBool(patch.syncOnStartup, "telemetry.syncOnStartup");
+    if (process.env.BRAIN_TELEMETRY_SYNC_ON_STARTUP !== undefined) envOverrides.push("BRAIN_TELEMETRY_SYNC_ON_STARTUP");
+  }
+  if (patch.syncIntervalMs !== undefined) {
+    next.syncIntervalMs = requireNum(patch.syncIntervalMs, "telemetry.syncIntervalMs", 60_000, 86_400_000);
+    if (process.env.BRAIN_TELEMETRY_SYNC_INTERVAL_MS !== undefined) envOverrides.push("BRAIN_TELEMETRY_SYNC_INTERVAL_MS");
+  }
+  if (patch.idleSyncDelayMs !== undefined) {
+    next.idleSyncDelayMs = requireNum(patch.idleSyncDelayMs, "telemetry.idleSyncDelayMs", 0, 600_000);
+    if (process.env.BRAIN_TELEMETRY_IDLE_SYNC_DELAY_MS !== undefined) envOverrides.push("BRAIN_TELEMETRY_IDLE_SYNC_DELAY_MS");
+  }
+  if (patch.minIdleSyncGapMs !== undefined) {
+    next.minIdleSyncGapMs = requireNum(patch.minIdleSyncGapMs, "telemetry.minIdleSyncGapMs", 0, 86_400_000);
+    if (process.env.BRAIN_TELEMETRY_MIN_IDLE_GAP_MS !== undefined) envOverrides.push("BRAIN_TELEMETRY_MIN_IDLE_GAP_MS");
+  }
+  if (patch.sourceId !== undefined) {
+    const value = String(patch.sourceId ?? "").trim();
+    if (value && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(value)) {
+      throw new BrainError("invalid", "telemetry.sourceId may only contain letters, digits, dot, underscore and hyphen (max 100).");
+    }
+    next.sourceId = value;
+    if (process.env.BRAIN_TELEMETRY_SOURCE_ID !== undefined) envOverrides.push("BRAIN_TELEMETRY_SOURCE_ID");
+  }
+  if (patch.retentionDays !== undefined) {
+    next.retentionDays = requireNum(patch.retentionDays, "telemetry.retentionDays", 0, 36_500);
+    if (process.env.BRAIN_TELEMETRY_RETENTION_DAYS !== undefined) envOverrides.push("BRAIN_TELEMETRY_RETENTION_DAYS");
+  }
+  if (patch.judge !== undefined) {
+    if (!patch.judge || typeof patch.judge !== "object" || Array.isArray(patch.judge)) {
+      throw new BrainError("invalid", "telemetry.judge must be an object.");
+    }
+    const j = patch.judge;
+    if (j.enabled !== undefined) {
+      next.judge.enabled = requireBool(j.enabled, "telemetry.judge.enabled");
+      if (process.env.BRAIN_INSIGHT_JUDGE_ENABLED !== undefined) envOverrides.push("BRAIN_INSIGHT_JUDGE_ENABLED");
+    }
+    if (j.model !== undefined) {
+      const model = String(j.model ?? "").trim();
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:#[A-Za-z0-9._-]+)?$/.test(model)) {
+        throw new BrainError("invalid", "telemetry.judge.model must be a provider/model id (optionally #variant).");
+      }
+      next.judge.model = model;
+      if (process.env.BRAIN_INSIGHT_JUDGE_MODEL !== undefined) envOverrides.push("BRAIN_INSIGHT_JUDGE_MODEL");
+    }
+    if (j.agent !== undefined) {
+      const agent = String(j.agent ?? "").trim();
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(agent)) {
+        throw new BrainError("invalid", "telemetry.judge.agent must be a valid agent id.");
+      }
+      next.judge.agent = agent;
+      if (process.env.BRAIN_INSIGHT_JUDGE_AGENT !== undefined) envOverrides.push("BRAIN_INSIGHT_JUDGE_AGENT");
+    }
+    if (j.mode !== undefined) {
+      if (j.mode !== "all" && j.mode !== "ambiguous") {
+        throw new BrainError("invalid", 'telemetry.judge.mode must be "all" or "ambiguous".');
+      }
+      next.judge.mode = j.mode;
+      if (process.env.BRAIN_INSIGHT_JUDGE_MODE !== undefined) envOverrides.push("BRAIN_INSIGHT_JUDGE_MODE");
+    }
+    if (j.timeoutMs !== undefined) {
+      next.judge.timeoutMs = requireNum(j.timeoutMs, "telemetry.judge.timeoutMs", 5_000, 300_000);
+      if (process.env.BRAIN_INSIGHT_JUDGE_TIMEOUT_MS !== undefined) envOverrides.push("BRAIN_INSIGHT_JUDGE_TIMEOUT_MS");
+    }
+    if (j.maxCallsPerDay !== undefined) {
+      next.judge.maxCallsPerDay = requireNum(j.maxCallsPerDay, "telemetry.judge.maxCallsPerDay", 0, 100_000);
+      if (process.env.BRAIN_INSIGHT_JUDGE_MAX_CALLS_PER_DAY !== undefined) envOverrides.push("BRAIN_INSIGHT_JUDGE_MAX_CALLS_PER_DAY");
+    }
+    if (j.maxSensitivity !== undefined) {
+      next.judge.maxSensitivity = requireNum(j.maxSensitivity, "telemetry.judge.maxSensitivity", 1, 4);
+      if (process.env.BRAIN_INSIGHT_JUDGE_MAX_SENSITIVITY !== undefined) envOverrides.push("BRAIN_INSIGHT_JUDGE_MAX_SENSITIVITY");
+    }
+    if (j.excludeScopes !== undefined) {
+      if (!Array.isArray(j.excludeScopes)) {
+        throw new BrainError("invalid", "telemetry.judge.excludeScopes must be an array of scope slugs.");
+      }
+      next.judge.excludeScopes = cleanScopeList(j.excludeScopes);
+      if (process.env.BRAIN_INSIGHT_JUDGE_EXCLUDE_SCOPES !== undefined) envOverrides.push("BRAIN_INSIGHT_JUDGE_EXCLUDE_SCOPES");
+    }
+  }
+
+  const nextJudge = {
+    ...savedJudge,
+    enabled: next.judge.enabled,
+    model: next.judge.model,
+    agent: next.judge.agent,
+    mode: next.judge.mode,
+    timeoutMs: next.judge.timeoutMs,
+    maxCallsPerDay: next.judge.maxCallsPerDay,
+    maxSensitivity: next.judge.maxSensitivity,
+    excludeScopes: [...next.judge.excludeScopes],
+  };
+  const nextFile: BrainConfigFile = {
+    ...configFile,
+    telemetry: {
+      ...saved,
+      enabled: next.enabled,
+      autoSync: next.autoSync,
+      syncOnStartup: next.syncOnStartup,
+      syncIntervalMs: next.syncIntervalMs,
+      idleSyncDelayMs: next.idleSyncDelayMs,
+      minIdleSyncGapMs: next.minIdleSyncGapMs,
+      sourceId: next.sourceId,
+      retentionDays: next.retentionDays,
+      judge: nextJudge,
+    },
+  };
+  mkdirSync(dirname(configPath), { recursive: true });
+  const tempPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tempPath, `${JSON.stringify(nextFile, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  try {
+    renameSync(tempPath, configPath);
+  } catch {
+    writeFileSync(configPath, `${JSON.stringify(nextFile, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    try {
+      unlinkSync(tempPath);
+    } catch {
+      // ignore
+    }
+  }
+  const effective = resolveTelemetryConfig(nextFile);
+  return { ...effective, configPath, envOverrides: [...new Set(envOverrides)] };
+}
+

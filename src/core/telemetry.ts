@@ -5,6 +5,9 @@
 // inputs or tool outputs ever enter telemetry tables. Re-running sync replaces
 // the derived telemetry snapshot atomically.
 
+import { createHash } from "node:crypto";
+import { existsSync, statSync } from "node:fs";
+import { hostname } from "node:os";
 import type { Pool, PoolClient } from "pg";
 import { withTransaction, type Queryable } from "./db.ts";
 import {
@@ -12,9 +15,11 @@ import {
   openOpenCodeReadOnly,
   parseJsonObject,
   parseModel,
+  resolveOpenCodeDbPath,
   utcDayFromMs,
   type OpenCodeModel,
 } from "./opencode.ts";
+import { redactSecrets } from "./text.ts";
 
 interface RawSessionRow {
   id: string;
@@ -128,9 +133,16 @@ export interface TelemetryAggregate {
   };
 }
 
+export type TelemetryTrigger = "manual" | "auto" | "idle";
+
 export interface TelemetrySyncSummary {
   syncId: number;
   syncedAt: string;
+  sourceId: string;
+  trigger: TelemetryTrigger;
+  changed: boolean;
+  fingerprint?: string;
+  skippedReason?: string;
   sourceDb: string;
   sourceBytes: number;
   durationMs: number;
@@ -480,198 +492,392 @@ async function insertBatches(
   }
 }
 
+export function resolveTelemetrySourceId(explicit?: string, opencodeDbPath?: string): string {
+  const valid = (value: string | undefined): string =>
+    value && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(value.trim()) ? value.trim() : "";
+  const chosen = valid(explicit) || valid(process.env.BRAIN_TELEMETRY_SOURCE_ID);
+  if (chosen) return chosen;
+  const host =
+    hostname()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40) || "host";
+  const dbPath = resolveOpenCodeDbPath(opencodeDbPath);
+  const suffix = createHash("sha256").update(dbPath).digest("hex").slice(0, 8);
+  return `${host}-${suffix}`;
+}
+
+export function opencodeDbFingerprint(opencodeDbPath?: string): string | null {
+  const dbPath = resolveOpenCodeDbPath(opencodeDbPath);
+  try {
+    const stats = [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]
+      .map((file) => {
+        if (!existsSync(file)) return null;
+        const st = statSync(file);
+        return { file: file === dbPath ? "db" : file.endsWith("-wal") ? "wal" : "shm", size: st.size, mtimeMs: Math.round(st.mtimeMs) };
+      })
+      .filter(Boolean);
+    if (!stats.some((entry) => entry && entry.file === "db")) return null;
+    return createHash("sha256").update(JSON.stringify(stats)).digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+export function hasLocalOpenCodeDb(opencodeDbPath?: string, explicitDbPath?: string): boolean {
+  const raw = explicitDbPath?.trim() || process.env.BRAIN_OPENCODE_DB?.trim() || opencodeDbPath?.trim();
+  return existsSync(raw || resolveOpenCodeDbPath());
+}
+
+async function upsertTelemetrySource(
+  db: Queryable,
+  input: {
+    sourceId: string;
+    dbPath: string;
+    checkedAt: string;
+    syncedAt?: string;
+    bytes?: number;
+    fingerprint?: string | null;
+    error?: string | null;
+  },
+): Promise<void> {
+  await db.query(
+    `INSERT INTO telemetry_sources
+       (source_id, hostname, db_path, last_checked_at, last_synced_at, last_source_bytes,
+        last_fingerprint, last_error, updated_at)
+     VALUES ($1, $2, $3, $4, $5, COALESCE($6::bigint, 0), $7, $8, now())
+     ON CONFLICT (source_id) DO UPDATE SET
+       hostname = EXCLUDED.hostname,
+       db_path = EXCLUDED.db_path,
+       last_checked_at = EXCLUDED.last_checked_at,
+       last_synced_at = COALESCE(EXCLUDED.last_synced_at, telemetry_sources.last_synced_at),
+       last_source_bytes = COALESCE($6::bigint, telemetry_sources.last_source_bytes),
+       last_fingerprint = COALESCE($7, telemetry_sources.last_fingerprint),
+       last_error = EXCLUDED.last_error,
+       updated_at = now()`,
+    [
+      input.sourceId,
+      hostname(),
+      input.dbPath,
+      input.checkedAt,
+      input.syncedAt ?? null,
+      input.bytes ?? null,
+      input.fingerprint ?? null,
+      input.error ?? null,
+    ],
+  );
+}
+
+function summaryFromSyncRun(row: any, sourceId: string, trigger: TelemetryTrigger, changed: boolean, skippedReason?: string): TelemetrySyncSummary {
+  return {
+    syncId: Number(row.id),
+    syncedAt: row.synced_at instanceof Date ? row.synced_at.toISOString() : String(row.synced_at),
+    sourceId,
+    trigger,
+    changed,
+    ...(row.fingerprint ? { fingerprint: String(row.fingerprint) } : {}),
+    ...(skippedReason ? { skippedReason } : {}),
+    sourceDb: String(row.source_db || ""),
+    sourceBytes: Number(row.source_bytes || 0),
+    durationMs: Number(row.duration_ms || 0),
+    sessions: Number(row.sessions || 0),
+    topLevelSessions: Number(row.top_level_sessions || 0),
+    subagentSessions: Number(row.subagent_sessions || 0),
+    messages: Number(row.messages || 0),
+    userMessages: Number(row.messages || 0),
+    assistantMessages: 0,
+    toolCalls: Number(row.tool_calls || 0),
+    tokensInput: 0,
+    tokensOutput: 0,
+    tokensReasoning: 0,
+    tokensCacheRead: 0,
+    tokensCacheWrite: 0,
+    cost: 0,
+  };
+}
+
 export async function syncTelemetry(
   pool: Pool,
-  options: { opencodeDbPath?: string } = {},
+  options: {
+    opencodeDbPath?: string;
+    sourceId?: string;
+    trigger?: TelemetryTrigger;
+    force?: boolean;
+  } = {},
 ): Promise<TelemetrySyncSummary> {
   const started = Date.now();
-  const { aggregate, path, bytes } = aggregateOpenCodeTelemetry(options.opencodeDbPath);
-  const now = new Date().toISOString();
+  const trigger: TelemetryTrigger =
+    options.trigger === "auto" || options.trigger === "idle" ? options.trigger : "manual";
+  const dbPath = resolveOpenCodeDbPath(options.opencodeDbPath);
+  const sourceId = resolveTelemetrySourceId(options.sourceId, options.opencodeDbPath);
+  const fingerprint = opencodeDbFingerprint(options.opencodeDbPath);
+  const checkedAt = new Date().toISOString();
+
+  // Fast path: unchanged local OpenCode SQLite snapshot. Update only the
+  // source check timestamp and return the latest sync summary.
+  if (!options.force && fingerprint) {
+    const source = await pool.query<{ last_fingerprint: string | null }>(
+      "SELECT last_fingerprint FROM telemetry_sources WHERE source_id = $1",
+      [sourceId],
+    );
+    if (source.rows[0]?.last_fingerprint === fingerprint) {
+      await upsertTelemetrySource(pool, { sourceId, dbPath, checkedAt, fingerprint });
+      const lastRun = await pool.query<any>(
+        "SELECT * FROM telemetry_sync_runs WHERE source_id = $1 ORDER BY id DESC LIMIT 1",
+        [sourceId],
+      );
+      if (lastRun.rows[0]) {
+        return summaryFromSyncRun(lastRun.rows[0], sourceId, trigger, false, "unchanged");
+      }
+    }
+  }
+
+  let aggregateResult: ReturnType<typeof aggregateOpenCodeTelemetry>;
+  try {
+    aggregateResult = aggregateOpenCodeTelemetry(options.opencodeDbPath);
+  } catch (error) {
+    await upsertTelemetrySource(pool, {
+      sourceId,
+      dbPath,
+      checkedAt,
+      error: redactSecrets(String((error as Error)?.message ?? error)).slice(0, 500),
+    }).catch(() => undefined);
+    throw error;
+  }
+  const { aggregate, path, bytes } = aggregateResult;
   const durationMs = Date.now() - started;
 
-  const summary = await withTransaction(pool, async (client) => {
-    await client.query("TRUNCATE telemetry_tools, telemetry_usage, telemetry_sessions");
-    await insertBatches(
-      client,
-      "telemetry_sessions",
-      [
-        "session_id",
-        "parent_id",
-        "root_session_id",
-        "is_subagent",
-        "agent",
-        "title",
-        "directory",
-        "project_id",
-        "version",
-        "idle_outcome",
-        "model_id",
-        "model_provider",
-        "model_variant",
-        "started_at",
-        "ended_at",
-        "last_message_at",
-        "updated_at",
-        "user_messages",
-        "assistant_messages",
-        "tool_calls",
-        "tool_succeeded",
-        "tool_failed",
-        "tool_unfinished",
-        "tokens_input",
-        "tokens_output",
-        "tokens_reasoning",
-        "tokens_cache_read",
-        "tokens_cache_write",
-        "cost",
-        "synced_at",
-      ],
-      aggregate.sessions.map((s) => [
-        s.sessionId,
-        s.parentId,
-        s.rootSessionId,
-        s.isSubagent,
-        s.agent,
-        s.title,
-        s.directory,
-        s.projectId,
-        s.version,
-        s.idleOutcome,
-        s.model.id,
-        s.model.providerID,
-        s.model.variant,
-        s.startedAt,
-        s.endedAt,
-        s.lastMessageAt,
-        s.updatedAt,
-        s.userMessages,
-        s.assistantMessages,
-        s.toolCalls,
-        s.toolSucceeded,
-        s.toolFailed,
-        s.toolUnfinished,
-        s.tokensInput,
-        s.tokensOutput,
-        s.tokensReasoning,
-        s.tokensCacheRead,
-        s.tokensCacheWrite,
-        s.cost,
-        now,
-      ]),
-    );
+  try {
+    const summary = await withTransaction(pool, async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('brain_telemetry_sync'))");
+      await client.query("DELETE FROM telemetry_tools WHERE source_id = $1", [sourceId]);
+      await client.query("DELETE FROM telemetry_usage WHERE source_id = $1", [sourceId]);
+      await client.query("DELETE FROM telemetry_sessions WHERE source_id = $1", [sourceId]);
 
-    await insertBatches(
-      client,
-      "telemetry_usage",
-      [
-        "session_id",
-        "parent_id",
-        "root_session_id",
-        "is_subagent",
-        "agent",
-        "model_id",
-        "model_provider",
-        "model_variant",
-        "day",
-        "steps",
-        "tokens_input",
-        "tokens_output",
-        "tokens_reasoning",
-        "tokens_cache_read",
-        "tokens_cache_write",
-        "cost",
-      ],
-      aggregate.usage.map((u) => [
-        u.sessionId,
-        u.parentId,
-        u.rootSessionId,
-        u.isSubagent,
-        u.agent,
-        u.modelId,
-        u.modelProvider,
-        u.modelVariant,
-        u.day,
-        u.steps,
-        u.tokensInput,
-        u.tokensOutput,
-        u.tokensReasoning,
-        u.tokensCacheRead,
-        u.tokensCacheWrite,
-        u.cost,
-      ]),
-    );
+      await insertBatches(
+        client,
+        "telemetry_sessions",
+        [
+          "session_id",
+          "parent_id",
+          "root_session_id",
+          "is_subagent",
+          "agent",
+          "title",
+          "directory",
+          "project_id",
+          "version",
+          "idle_outcome",
+          "model_id",
+          "model_provider",
+          "model_variant",
+          "started_at",
+          "ended_at",
+          "last_message_at",
+          "updated_at",
+          "user_messages",
+          "assistant_messages",
+          "tool_calls",
+          "tool_succeeded",
+          "tool_failed",
+          "tool_unfinished",
+          "tokens_input",
+          "tokens_output",
+          "tokens_reasoning",
+          "tokens_cache_read",
+          "tokens_cache_write",
+          "cost",
+          "synced_at",
+          "source_id",
+        ],
+        aggregate.sessions.map((s) => [
+          s.sessionId,
+          s.parentId,
+          s.rootSessionId,
+          s.isSubagent,
+          s.agent,
+          s.title,
+          s.directory,
+          s.projectId,
+          s.version,
+          s.idleOutcome,
+          s.model.id,
+          s.model.providerID,
+          s.model.variant,
+          s.startedAt,
+          s.endedAt,
+          s.lastMessageAt,
+          s.updatedAt,
+          s.userMessages,
+          s.assistantMessages,
+          s.toolCalls,
+          s.toolSucceeded,
+          s.toolFailed,
+          s.toolUnfinished,
+          s.tokensInput,
+          s.tokensOutput,
+          s.tokensReasoning,
+          s.tokensCacheRead,
+          s.tokensCacheWrite,
+          s.cost,
+          checkedAt,
+          sourceId,
+        ]),
+      );
 
-    await insertBatches(
-      client,
-      "telemetry_tools",
-      [
-        "session_id",
-        "agent",
-        "tool",
-        "calls",
-        "succeeded",
-        "failed",
-        "unfinished",
-        "total_duration_ms",
-      ],
-      aggregate.tools.map((t) => [
-        t.sessionId,
-        t.agent,
-        t.tool,
-        t.calls,
-        t.succeeded,
-        t.failed,
-        t.unfinished,
-        t.totalDurationMs,
-      ]),
-    );
+      await insertBatches(
+        client,
+        "telemetry_usage",
+        [
+          "session_id",
+          "parent_id",
+          "root_session_id",
+          "is_subagent",
+          "agent",
+          "model_id",
+          "model_provider",
+          "model_variant",
+          "day",
+          "steps",
+          "tokens_input",
+          "tokens_output",
+          "tokens_reasoning",
+          "tokens_cache_read",
+          "tokens_cache_write",
+          "cost",
+          "source_id",
+        ],
+        aggregate.usage.map((u) => [
+          u.sessionId,
+          u.parentId,
+          u.rootSessionId,
+          u.isSubagent,
+          u.agent,
+          u.modelId,
+          u.modelProvider,
+          u.modelVariant,
+          u.day,
+          u.steps,
+          u.tokensInput,
+          u.tokensOutput,
+          u.tokensReasoning,
+          u.tokensCacheRead,
+          u.tokensCacheWrite,
+          u.cost,
+          sourceId,
+        ]),
+      );
 
-    const run = await client.query<{ id: string; synced_at: string | Date }>(
-      `INSERT INTO telemetry_sync_runs
-         (source_db, source_bytes, sessions, top_level_sessions, subagent_sessions,
-          messages, tool_calls, duration_ms)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       RETURNING id, synced_at`,
-      [
-        path,
+      await insertBatches(
+        client,
+        "telemetry_tools",
+        [
+          "session_id",
+          "agent",
+          "tool",
+          "calls",
+          "succeeded",
+          "failed",
+          "unfinished",
+          "total_duration_ms",
+          "source_id",
+        ],
+        aggregate.tools.map((t) => [
+          t.sessionId,
+          t.agent,
+          t.tool,
+          t.calls,
+          t.succeeded,
+          t.failed,
+          t.unfinished,
+          t.totalDurationMs,
+          sourceId,
+        ]),
+      );
+
+      const run = await client.query<{ id: string; synced_at: string | Date }>(
+        `INSERT INTO telemetry_sync_runs
+           (source_db, source_bytes, sessions, top_level_sessions, subagent_sessions,
+            messages, tool_calls, duration_ms, source_id, trigger, changed, fingerprint)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true, $11)
+         RETURNING id, synced_at`,
+        [
+          path,
+          bytes,
+          aggregate.totals.sessions,
+          aggregate.totals.topLevelSessions,
+          aggregate.totals.subagentSessions,
+          aggregate.totals.messages,
+          aggregate.totals.toolCalls,
+          durationMs,
+          sourceId,
+          trigger,
+          fingerprint,
+        ],
+      );
+      const row = run.rows[0];
+      await upsertTelemetrySource(client, {
+        sourceId,
+        dbPath: path,
+        checkedAt,
+        syncedAt: row.synced_at instanceof Date ? row.synced_at.toISOString() : String(row.synced_at),
         bytes,
-        aggregate.totals.sessions,
-        aggregate.totals.topLevelSessions,
-        aggregate.totals.subagentSessions,
-        aggregate.totals.messages,
-        aggregate.totals.toolCalls,
+        fingerprint,
+        error: null,
+      });
+      return {
+        syncId: Number(row.id),
+        syncedAt: row.synced_at instanceof Date ? row.synced_at.toISOString() : String(row.synced_at),
+        sourceId,
+        trigger,
+        changed: true,
+        ...(fingerprint ? { fingerprint } : {}),
+        sourceDb: path,
+        sourceBytes: bytes,
         durationMs,
-      ],
-    );
-    const row = run.rows[0];
-    return {
-      syncId: Number(row.id),
-      syncedAt: row.synced_at instanceof Date ? row.synced_at.toISOString() : String(row.synced_at),
-      sourceDb: path,
-      sourceBytes: bytes,
-      durationMs,
-      sessions: aggregate.totals.sessions,
-      topLevelSessions: aggregate.totals.topLevelSessions,
-      subagentSessions: aggregate.totals.subagentSessions,
-      messages: aggregate.totals.messages,
-      userMessages: aggregate.totals.userMessages,
-      assistantMessages: aggregate.totals.assistantMessages,
-      toolCalls: aggregate.totals.toolCalls,
-      tokensInput: aggregate.totals.tokensInput,
-      tokensOutput: aggregate.totals.tokensOutput,
-      tokensReasoning: aggregate.totals.tokensReasoning,
-      tokensCacheRead: aggregate.totals.tokensCacheRead,
-      tokensCacheWrite: aggregate.totals.tokensCacheWrite,
-      cost: aggregate.totals.cost,
-    };
-  });
-  return summary;
+        sessions: aggregate.totals.sessions,
+        topLevelSessions: aggregate.totals.topLevelSessions,
+        subagentSessions: aggregate.totals.subagentSessions,
+        messages: aggregate.totals.messages,
+        userMessages: aggregate.totals.userMessages,
+        assistantMessages: aggregate.totals.assistantMessages,
+        toolCalls: aggregate.totals.toolCalls,
+        tokensInput: aggregate.totals.tokensInput,
+        tokensOutput: aggregate.totals.tokensOutput,
+        tokensReasoning: aggregate.totals.tokensReasoning,
+        tokensCacheRead: aggregate.totals.tokensCacheRead,
+        tokensCacheWrite: aggregate.totals.tokensCacheWrite,
+        cost: aggregate.totals.cost,
+      } satisfies TelemetrySyncSummary;
+    });
+    return summary;
+  } catch (error) {
+    await upsertTelemetrySource(pool, {
+      sourceId,
+      dbPath,
+      checkedAt,
+      error: redactSecrets(String((error as Error)?.message ?? error)).slice(0, 500),
+    }).catch(() => undefined);
+    throw error;
+  }
+}
+
+export async function listTelemetrySources(db: Queryable): Promise<Array<Record<string, unknown>>> {
+  const res = await db.query(
+    `SELECT source_id, hostname, db_path, last_checked_at, last_synced_at, last_source_bytes,
+            last_fingerprint, last_error, updated_at
+       FROM telemetry_sources
+      ORDER BY updated_at DESC, source_id ASC`,
+  );
+  return res.rows as Array<Record<string, unknown>>;
 }
 
 export interface TelemetrySummaryOptions {
   days?: number;
   project?: string;
   agent?: string;
+  sourceId?: string;
 }
 
 function clampDays(value: number | undefined): number {
@@ -682,7 +888,7 @@ function clampDays(value: number | undefined): number {
 
 function filterClauses(
   params: unknown[],
-  options: { project?: string; agent?: string },
+  options: { project?: string; agent?: string; sourceId?: string },
   alias = "s",
 ): string {
   const clauses: string[] = [];
@@ -694,6 +900,10 @@ function filterClauses(
     params.push(options.agent);
     clauses.push(`${alias}.agent = $${params.length}`);
   }
+  if (options.sourceId) {
+    params.push(options.sourceId);
+    clauses.push(`${alias}.source_id = $${params.length}`);
+  }
   return clauses.map((clause) => ` AND ${clause}`).join("");
 }
 
@@ -704,22 +914,26 @@ export async function getTelemetrySummary(
   const days = clampDays(options.days);
   const project = (options.project || "").trim();
   const agent = (options.agent || "").trim();
+  const sourceId = (options.sourceId || "").trim();
 
   const sParams: unknown[] = [days];
   let sWhere = `s.started_at >= now() - ($1::int * interval '1 day')`;
-  sWhere += filterClauses(sParams, { project, agent }, "s");
+  sWhere += filterClauses(sParams, { project, agent, sourceId }, "s");
 
   const uParams: unknown[] = [days];
   let uWhere = `u.day >= (current_date - ($1::int - 1))`;
-  uWhere += filterClauses(uParams, { project, agent }, "s");
+  uWhere += filterClauses(uParams, { project, agent, sourceId }, "s");
 
   const toolWhere = sWhere;
   const toolParams = [...sParams];
 
   const latestSync = await db.query(
-    `SELECT id, synced_at, source_db, source_bytes::float8 AS source_bytes, sessions,
+    `SELECT id, synced_at, source_id, trigger, changed, source_db, source_bytes::float8 AS source_bytes, sessions,
             top_level_sessions, subagent_sessions, messages, tool_calls, duration_ms
-       FROM telemetry_sync_runs ORDER BY id DESC LIMIT 1`,
+       FROM telemetry_sync_runs
+      WHERE ($1 = '' OR source_id = $1)
+      ORDER BY id DESC LIMIT 1`,
+    [sourceId],
   );
 
   const statsResult = await db.query(
@@ -966,6 +1180,7 @@ export async function getTelemetrySummary(
       days,
       project,
       agent,
+      sourceId,
       projects: projectsResult.rows.map((row) => String((row as { directory: string }).directory)),
       agents: agentsResult.rows.map((row) => String((row as { agent: string }).agent)),
     },
@@ -999,9 +1214,12 @@ export async function getTelemetrySummary(
 }
 
 export function formatTelemetrySummary(summary: TelemetrySyncSummary): string {
+  const head = summary.changed
+    ? `Telemetry synced (${summary.durationMs} ms): ${summary.sessions} sessions (${summary.topLevelSessions} top-level, ${summary.subagentSessions} subagents), ${summary.messages} messages, ${summary.toolCalls} tool calls`
+    : `Telemetry unchanged (source ${summary.sourceId}, skipped: ${summary.skippedReason ?? "unchanged"}): ${summary.sessions} sessions, ${summary.messages} messages, ${summary.toolCalls} tool calls`;
   return [
-    `Telemetry synced (${summary.durationMs} ms): ${summary.sessions} sessions (${summary.topLevelSessions} top-level, ${summary.subagentSessions} subagents), ${summary.messages} messages, ${summary.toolCalls} tool calls`,
+    head,
     `  tokens: in=${summary.tokensInput} out=${summary.tokensOutput} reasoning=${summary.tokensReasoning} cacheRead=${summary.tokensCacheRead} cacheWrite=${summary.tokensCacheWrite} cost=$${summary.cost.toFixed(4)}`,
-    `  source: ${summary.sourceDb} (${summary.sourceBytes} bytes)`,
+    `  source: ${summary.sourceDb} (${summary.sourceBytes} bytes) | sourceId=${summary.sourceId} trigger=${summary.trigger}`,
   ].join("\n");
 }

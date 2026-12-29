@@ -1,6 +1,6 @@
 {
   "name": "opencode-2nd-brain",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Persistent, scoped memory for OpenCode with pgGraph, governed ontology, Dreams, and an autonomous review Council.",
   "license": "MIT",
   "type": "module",
@@ -42,12 +42,12 @@
     "build": "node scripts/build.mjs",
     "prepack": "npm run build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/core.test.ts test/setup-backup.test.ts",
+    "test": "node --test test/core.test.ts test/setup-backup.test.ts test/insights.test.ts",
     "migrate": "node src/cli.ts migrate",
     "init": "node src/cli.ts init",
     "setup": "node src/cli.ts setup",
     "doctor": "node src/cli.ts doctor",
-    "test:unit": "node --test test/setup-backup.test.ts",
+    "test:unit": "node --test test/setup-backup.test.ts test/insights.test.ts",
     "test:db:up": "docker compose -f deploy/docker-compose.yml --profile test up -d brain-pg-test",
     "test:db:down": "docker compose -f deploy/docker-compose.yml --profile test down"
   },

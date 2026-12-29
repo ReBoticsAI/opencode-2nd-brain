@@ -22,7 +22,7 @@ import { Pool } from "pg";
 import { migrate } from "./migrate.ts";
 import { seedDefaults } from "./seed.ts";
 import { checkEmbeddingHealth } from "./embed.ts";
-import { loadConfig, DEFAULT_COUNCIL_CONFIG, DEFAULT_DECISIONS_CONFIG, DEFAULT_DREAMS_CONFIG, DEFAULT_EMBEDDINGS_CONFIG } from "./config.ts";
+import { loadConfig, DEFAULT_COUNCIL_CONFIG, DEFAULT_DECISIONS_CONFIG, DEFAULT_DREAMS_CONFIG, DEFAULT_EMBEDDINGS_CONFIG, DEFAULT_TELEMETRY_CONFIG } from "./config.ts";
 import { describeOpenCodeGoCredential } from "./model-providers.ts";
 import { testDecisionProvider } from "./decisions.ts";
 import { restoreBackup } from "./backup.ts";
@@ -418,6 +418,13 @@ function buildBrainConfig(options: {
   };
   const existingDecisions = existing.decisions && typeof existing.decisions === "object" ? existing.decisions : {};
   const decisions = { ...DEFAULT_DECISIONS_CONFIG, ...existingDecisions };
+  const existingTelemetry: Record<string, any> = existing.telemetry && typeof existing.telemetry === "object" ? (existing.telemetry as Record<string, any>) : {};
+  const existingJudge: Record<string, any> = existingTelemetry.judge && typeof existingTelemetry.judge === "object" ? existingTelemetry.judge : {};
+  const telemetry = {
+    ...DEFAULT_TELEMETRY_CONFIG,
+    ...existingTelemetry,
+    judge: { ...DEFAULT_TELEMETRY_CONFIG.judge, ...existingJudge },
+  };
   const emb = { ...DEFAULT_EMBEDDINGS_CONFIG, ...options.embeddings };
   return {
     ...existing,
@@ -439,6 +446,7 @@ function buildBrainConfig(options: {
     council,
     dreams,
     ontology,
+    telemetry,
   };
 }
 
@@ -780,7 +788,7 @@ export async function setupBrain(options: SetupOptions = {}): Promise<SetupResul
     const templateDir = join(paths.appDir, "deploy", "opencode-agents");
     if (existsSync(templateDir)) {
       for (const name of readdirSync(templateDir)) {
-        if (!/^(council-.*|dreamer|ontology-builder)\.md$/.test(name)) continue;
+        if (!/^(council-.*|dreamer|ontology-builder|memory-judge)\.md$/.test(name)) continue;
         const dest = join(agentsDir, name);
         if (existsSync(dest)) backupExistingFile(dest, backupDir, `agents_${name}`);
         copyFileSync(join(templateDir, name), dest);
@@ -800,7 +808,7 @@ export async function setupBrain(options: SetupOptions = {}): Promise<SetupResul
       {
         format: "second-brain-setup-v1",
         installedAt: new Date().toISOString(),
-        appVersion: "0.1.0",
+        appVersion: "0.2.0",
         appDir: paths.appDir,
         opencodeDir: paths.opencodeDir,
         configPath: paths.configPath,
@@ -911,7 +919,7 @@ export async function uninstallBrain(options: {
   const agentsDir = join(paths.opencodeDir, "agents");
   const names = Array.isArray(manifest?.installedAgents)
     ? manifest.installedAgents.map(String)
-    : ["dreamer.md", "ontology-builder.md", "council-chairman.md", "council-evidence-auditor.md", "council-skeptic-archivist.md", "council-domain-data.md", "council-privacy-scope.md", "council-reviser.md"];
+    : ["dreamer.md", "ontology-builder.md", "memory-judge.md", "council-chairman.md", "council-evidence-auditor.md", "council-skeptic-archivist.md", "council-domain-data.md", "council-privacy-scope.md", "council-reviser.md"];
   for (const name of names) {
     const dest = join(agentsDir, name);
     if (existsSync(dest)) {

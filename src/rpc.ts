@@ -461,6 +461,7 @@ export const BrainRpc = Rpc.define({
         days: intRange(1, 3650),
         project: S,
         agent: S,
+        sourceId: S,
       }),
     ),
     "telemetry.sessions": method(
@@ -468,6 +469,7 @@ export const BrainRpc = Rpc.define({
         days: intRange(1, 3650),
         project: S,
         agent: S,
+        sourceId: S,
         limit: LIST_LIMIT,
         offset: LIST_OFFSET,
       }),
@@ -477,7 +479,32 @@ export const BrainRpc = Rpc.define({
         days: intRange(1, 3650),
         db: S,
         opencodeDbPath: S,
+        sourceId: S,
+        force: B,
       }),
+    ),
+    "telemetry.sources": method(objectSchema()),
+    "telemetry.impact": method(
+      objectSchema({
+        days: intRange(1, 3650),
+        agent: S,
+        project: S,
+        sourceId: S,
+      }),
+    ),
+    "telemetry.sessionScore": method(
+      objectSchema({ sessionId: S }, ["sessionId"]),
+    ),
+    "telemetry.feedback": method(
+      objectSchema(
+        {
+          sessionId: S,
+          turnId: S,
+          verdict: { type: "string", enum: ["helped", "not_helped"] },
+          note: S,
+        },
+        ["sessionId", "verdict"],
+      ),
     ),
     "telemetry.calls": method(
       objectSchema({

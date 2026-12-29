@@ -13,6 +13,7 @@
 | Global policy | `deploy/AGENTS.global.md` | Managed block merged into `<opencodeDir>/AGENTS.md` explaining the memory boundary, workflow, Council semantics, and scope fencing. |
 | Database stack | `deploy/docker-compose.yml`, `deploy/pg-image/`, `deploy/scripts/pggraph-setup.sql` | PostgreSQL 18 + pgvector + pg_trgm + pgGraph 1.2.1 in a portable Docker Compose stack. |
 | Evals | `evals/` | Deterministic retrieval/answerability harness examples and answer-lift A/B runner format. |
+| Insights | `src/core/insights.ts`, `src/core/telemetry-schedule.ts`, `deploy/opencode-agents/memory-judge.md` | Automatic multi-source telemetry sync, retrieval event capture, deterministic + LLM-judge memory-help scoring, missed-opportunity detection, owner feedback, retention and impact reports. |
 
 ## Data flow
 
@@ -30,13 +31,14 @@ OpenCode session (TUI/Desktop/CLI)
 - **Ontology** adds sources, catalog introspection/profiling, compile runs, terms/joins/SQL attributes with certification gates, and a SQL guard that only allows audited read-only `SELECT` queries. Certified ontology links surface in graph/context/answerability and in pgGraph.
 - **Council** loads candidates from the database, runs policy prechecks deterministically, optionally runs Jev triage (disabled when unavailable), invokes the four reviewer agents + Chairman via OpenCode sessions, applies auto-policy thresholds/budgets/circuit breaker, routes owner-routing matches to the owner, and records audit/model-call/calibration data. Revisions can be requested and fed back through `/btw`; curated decision notes are created for owner review or auto-activated per policy.
 - **Dreams** mine eligible idle OpenCode sessions from the read-only OpenCode SQLite DB, send bounded digests to the hidden dreamer agent, and queue validated candidates through the same review/Council path.
+- **Insights** record every brain retrieval tool call (owner-only, bounded refs), score turns locally and asynchronously through the hidden `memory-judge` agent (OpenCode Go `deepseek-v4.1-flash`, default effort; bounded redacted excerpts; recorded in `model_calls`), detect missed memory opportunities, and expose a judge-aware Memory Help Score via CLI/RPC/GUI. Telemetry auto-sync runs on startup, interval and idle; multiple hosts are isolated by `source_id`.
 - **Embeddings** are optional at runtime: chunks store `vector(1024)`; if a provider is unreachable, search falls back to full-text/trigram/graph and a re-embed restores semantic results. Provider/model changes are tracked in embedding state rows.
 
 ## Database schema
 
-- 15 migrations (schema version 15) in `src/core/migrations/`.
+- 16 migrations (schema version 16) in `src/core/migrations/`.
 - Core tables: scopes, agents, grants, items, item_versions, item_aliases, chunks, edges, episodes, pages, sources, audit_log, review-related tables, graph projection tables, ontology tables, telemetry/model-call ledger, notifications, Council runs/revisions/curation/feedback, Dreams runs/jobs.
-- Row-level security: 41 tables/views enforce grants and sensitivity through `brain_can_read`, with `brain_reader` used for agent-scoped reads. `brain doctor` verifies RLS coverage and `graph` extension health.
+- Row-level security: 45 tables/views enforce grants and sensitivity through `brain_can_read`, with `brain_reader` used for agent-scoped reads. `brain doctor` verifies RLS coverage and `graph` extension health. Observability tables (`telemetry_*`, `memory_retrieval_events`, `memory_help_scores`, `memory_insight_feedback`) are owner-only.
 - pgGraph: registered tables/edges rebuilt by `deploy/scripts/pggraph-setup.sql` (re-run after logical restores because relation OIDs change).
 
 ## Install layout

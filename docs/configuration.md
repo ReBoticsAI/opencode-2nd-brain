@@ -10,7 +10,7 @@
 | `<dataDir>/setup-manifest.json` | Installed paths, plugin/skills paths, models, and managed agent list. |
 | `<opencodeDir>/opencode.json` | OpenCode config where setup adds `plugins` entries and the `skills` path. |
 | `<opencodeDir>/AGENTS.md` | Global instructions; setup merges the managed block between `<!-- second-brain:global:v1 -->` and `<!-- /second-brain:global:v1 -->`. |
-| `<opencodeDir>/agents/` | Hidden agent templates: `dreamer.md`, `ontology-builder.md`, `council-*.md`. |
+| `<opencodeDir>/agents/` | Hidden agent templates: `dreamer.md`, `ontology-builder.md`, `memory-judge.md`, `council-*.md`. |
 
 Environment variables that override file settings (see `src/core/config.ts` for the full list):
 
@@ -21,6 +21,8 @@ Environment variables that override file settings (see `src/core/config.ts` for 
 - `BRAIN_DECISIONS_PROVIDER` (`opencode-go`, `local`), `BRAIN_DECISIONS_GO_URL`, `BRAIN_DECISIONS_GO_MODEL`, `BRAIN_DECISIONS_LOCAL_URL`, `BRAIN_DECISIONS_LOCAL_MODEL`.
 - `BRAIN_OPENCODE_GO_TOKEN` / `OPENCODE_API_KEY` (OpenCode Go bearer token; normally read automatically from the local OpenCode credential store).
 - `BRAIN_OPENCODE_DB` or `XDG_DATA_HOME` (read-only OpenCode SQLite DB location used for telemetry, Dreams mining, and OpenCode Go credentials; default `${XDG_DATA_HOME:-~/.local/share}/opencode/opencode.db`).
+- `BRAIN_TELEMETRY_ENABLED`, `BRAIN_TELEMETRY_AUTO_SYNC`, `BRAIN_TELEMETRY_SYNC_ON_STARTUP`, `BRAIN_TELEMETRY_SYNC_INTERVAL_MS`, `BRAIN_TELEMETRY_IDLE_SYNC_DELAY_MS`, `BRAIN_TELEMETRY_MIN_IDLE_GAP_MS`, `BRAIN_TELEMETRY_SOURCE_ID`, `BRAIN_TELEMETRY_RETENTION_DAYS`.
+- `BRAIN_INSIGHT_JUDGE_ENABLED`, `BRAIN_INSIGHT_JUDGE_MODEL`, `BRAIN_INSIGHT_JUDGE_AGENT`, `BRAIN_INSIGHT_JUDGE_MODE`, `BRAIN_INSIGHT_JUDGE_TIMEOUT_MS`, `BRAIN_INSIGHT_JUDGE_MAX_CALLS_PER_DAY`, `BRAIN_INSIGHT_JUDGE_MAX_SENSITIVITY`, `BRAIN_INSIGHT_JUDGE_EXCLUDE_SCOPES`.
 
 ### `brain.json` shape
 
@@ -48,6 +50,42 @@ Environment variables that override file settings (see `src/core/config.ts` for 
 ```
 
 The embedding vector dimension is fixed at **1024** in the database schema. Every provider must return 1024-dimension vectors; setup and `brain models test embeddings` report a dimension mismatch if not.
+
+## Telemetry, judge and insights
+
+`brain.json` includes a `telemetry` block (setup/upgrade fills defaults; older configs resolve defaults automatically):
+
+```json
+{
+  "telemetry": {
+    "enabled": true,
+    "autoSync": true,
+    "syncOnStartup": true,
+    "syncIntervalMs": 900000,
+    "idleSyncDelayMs": 5000,
+    "minIdleSyncGapMs": 60000,
+    "sourceId": "",
+    "retentionDays": 0,
+    "judge": {
+      "enabled": true,
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "agent": "memory-judge",
+      "mode": "all",
+      "timeoutMs": 60000,
+      "maxCallsPerDay": 200,
+      "maxSensitivity": 4,
+      "excludeScopes": []
+    }
+  }
+}
+```
+
+- **Auto telemetry sync**: startup (delayed), every 15 minutes, and debounced after session idle. Multiple hosts share one Postgres safely via `source_id` attribution and source-scoped replacement; an advisory lock serializes syncs. Missing local OpenCode DB on a headless host skips quietly. Manual sync: `brain telemetry sync [--force] [--source-id ID]` or GUI Sync now.
+- **Insights scoring**: retrieval events come from brain retrieval tools; deterministic signals are computed locally (citations by id/short id/slug/title, content overlap excluding prompt terms, follow-up tool use). Turns are classified `helped`, `retrieved_unused`, `no_hits`, `error`, plus `misled` from the judge and `missed_opportunity` from missed sweep.
+- **LLM judge**: enabled by default, model `opencode-go/deepseek-v4.1-flash` at default effort (no `#variant`). Runs asynchronously through the hidden `memory-judge` agent; input is bounded and redacted (question/answer excerpts + top refs); every call recorded in `model_calls` feature `insight_judge`. `mode` is `all` (default) or `ambiguous`; `maxCallsPerDay` (default 200, 0 unlimited), `maxSensitivity` (default 4, privacy-off like Council) and `excludeScopes` restrict what is sent. Judge failures fall back to deterministic scoring. Disable with `judge.enabled=false` or `brain telemetry config --judge-enabled false`.
+- **Retention**: `retentionDays` defaults to `0` = **keep forever**. When you set a positive number, only observability rows older than N days are pruned (`memory_retrieval_events`, `memory_help_scores`, feedback, sync runs); memory items/pages/sources/ontology/Council history are untouched.
+- **Owner feedback**: `brain telemetry feedback <sessionId> helped|not_helped [--turn id] [--note text]` or the GUI Analytics panel buttons; used for calibration and agreement metrics.
+- **Score**: Memory Help Score = `round(100 * (0.60*helpRate + 0.25*retrievalSuccessRate + 0.15*adoptionRate))`, using judge verdict when available and deterministic otherwise; sample-size warnings below 3 sessions/turns. Use `brain telemetry impact` / GUI Analytics to inspect; use `brain eval-lift` for causal A/B validation.
 
 ## Embeddings providers
 
@@ -116,7 +154,7 @@ If the embeddings provider is unreachable or returns wrong dimensions, writes st
 - `council.triageEnabled` is enabled by setup only when OpenCode Go Jev is available. If credentials are missing or expired, setup sets it to `false`; if the post-setup probe fails, setup also disables triage and writes `council.triageEnabled=false`. The system never simulates Jev with a chat model. Re-enable it with `brain council config --triage-enabled true` once `brain models test decisions` succeeds.
 - A `local` decisions endpoint (`/v1/systemone`, for example `jev-style-2b-v4`) is a compatibility option only; there is no bundled local service. `brain models config --decisions-provider local --decisions-local-url ...` configures it; setting a non-OpenCode-Go provider disables triage.
 
-`brain models status`, `brain models test decisions`, and `brain doctor` report provider availability; the GUI Models page shows the same.
+`brain models status`, `brain models test decisions`, and `brain doctor` report provider availability; the GUI Models page shows the same. `brain telemetry config` manages auto-sync, judge and retention settings; `brain doctor` reports telemetry freshness and judge configuration.
 
 ## Dreams, Council, and ontology models
 

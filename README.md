@@ -10,6 +10,7 @@
 - **Works everywhere OpenCode runs** - a server plugin exposes `tools.brain.*` in Code Mode, plus skills, slash commands, hidden agent templates, and a full CLI. OpenCode Desktop additionally gets an optional native `gui/` panel.
 - **One-command setup** - `brain setup` installs the package into a managed app directory, starts the portable Docker Compose database stack, writes `brain.json`, wires OpenCode config, skills, agent templates, and `AGENTS.md`, runs migrations, and verifies providers.
 - **Backup and recovery** - `brain backup create`, `brain backup restore`, and `brain setup --restore` for off-machine disaster recovery.
+- **Built-in observability** - automatic multi-source OpenCode session telemetry, retrieval audit, model/cost ledger, owner feedback, missed-opportunity detection, and a judge-aware **Memory Help Score** (default judge `opencode-go/deepseek-v4.1-flash` at default effort with bounded, redacted excerpts; configurable or disable with `judge.enabled=false`).
 - **No bundled model runtime** - setup selects the OpenCode models you already have access to. OpenCode Go is preferred automatically for embeddings and triage; a generic OpenAI-compatible embeddings provider is supported.
 
 ## How Second Brain compares
@@ -52,7 +53,7 @@ Legend: **●** first-class/default capability in public docs · **◐** partial
 
 Based on the public documentation above, these are the capabilities that are unique to Second Brain in this group, or that no other project documents as a first-class feature:
 
-1. **Multi-agent authorization enforced in the database.** Second Brain has first-class scopes, agents, and grants (`can_read`, `can_write`, `can_review`, per-grant sensitivity ceilings 1-4) with default deny. The `brain_reader` role is constrained by row-level security across 41 tables/views, so a restricted client or agent sees only rows inside its grants and sensitivity ceiling; owner-only operational tables are invisible. `brain doctor` verifies RLS coverage. The other projects here are primarily single-user local stores or shared memory servers keyed by project/user; none documents DB-enforced per-agent scope and sensitivity grants. Mem0's hosted platform has tenancy keys/API keys for applications, which is a different model from per-agent RLS over a shared local store.
+1. **Multi-agent authorization enforced in the database.** Second Brain has first-class scopes, agents, and grants (`can_read`, `can_write`, `can_review`, per-grant sensitivity ceilings 1-4) with default deny. The `brain_reader` role is constrained by row-level security across 45 tables/views, so a restricted client or agent sees only rows inside its grants and sensitivity ceiling; owner-only operational tables are invisible. `brain doctor` verifies RLS coverage. The other projects here are primarily single-user local stores or shared memory servers keyed by project/user; none documents DB-enforced per-agent scope and sensitivity grants. Mem0's hosted platform has tenancy keys/API keys for applications, which is a different model from per-agent RLS over a shared local store.
 
 2. **A review and adjudication pipeline, not just storage.** Agent writes can become `pending_review` until approved. In full-auto mode, the Autonomous Review Council queues eligible writes and ontology drafts for four reviewer seats plus a Chairman, with optional Jev System 1 triage, deterministic policy gates, owner-routing rules, a `/btw` revision loop, curated decision notes, reconsideration only when genuinely new evidence appears, retries, a circuit breaker, hourly/daily cost caps, a model-call ledger, notifications, and an audit trail. Owner verification and Council approval are tracked separately (`owner_verified` vs `council_verified`). The alternatives either capture memories automatically or rely on agent skills to curate them; none documents an adjudication layer with policy, budget, revision, and audit controls.
 
@@ -71,7 +72,7 @@ Based on the public documentation above, these are the capabilities that are uni
 ### Where other projects are ahead
 
 - **Install friction:** Mind, opencode-mem, claude-mem, agentmemory, Basic Memory, and Mem0's library mode do not require Docker or a PostgreSQL server. Second Brain does.
-- **Cross-agent reach:** Mind, claude-mem, agentmemory, Mem0, and Basic Memory work across many agents via MCP, SDKs, or hooks. Second Brain 0.1.0 is intentionally OpenCode-native and does not ship an MCP server.
+- **Cross-agent reach:** Mind, claude-mem, agentmemory, Mem0, and Basic Memory work across many agents via MCP, SDKs, or hooks. Second Brain 0.2.0 is intentionally OpenCode-native and does not ship an MCP server.
 - **Communities and benchmarks:** claude-mem, Mem0, and agentmemory have much larger communities; several projects publish benchmark numbers or polished comparisons. Second Brain ships a deterministic eval harness and answer-lift runner, but does not yet publish a public benchmark leaderboard.
 - **Plain-file ownership:** Basic Memory is Markdown-first, and Mind/opencode-mem offer optional Markdown vaults/autosync. Second Brain's primary store is PostgreSQL; pages can be exported to Markdown, but the database is the source of truth.
 - **Hosted/cloud convenience:** Mem0 Platform, claude-mem Cloud Sync, and Basic Memory Cloud offer managed sync. Second Brain is self-hosted on your machine by design.
@@ -169,6 +170,25 @@ brain setup --restore <bundle-dir> --yes
 
 `--force` replaces an existing database only after taking an automatic pre-restore logical backup. `--include-config` stores `brain.json`, `opencode.json`, `AGENTS.md`, and managed agent templates under `config/` in the bundle - these can contain secrets, so protect the bundle accordingly. See [Backup and restore](docs/backup-restore.md).
 
+## Telemetry and memory impact
+
+After setup, the server plugin keeps OpenCode analytics fresh automatically: it reads the local OpenCode SQLite database in read-only mode on startup, every 15 minutes, and shortly after sessions go idle (multi-source safe via advisory locking; missing local OpenCode DB is skipped quietly on headless hosts). No message text, prompts, or tool payloads are stored in telemetry tables.
+
+Retrieval tools also record owner-only events (returned refs, hit count, latency, agent/session/message ids) and score each turn with deterministic signals (citations, content overlap, follow-up tool use). An asynchronous LLM judge runs by default on scored retrieval turns using `opencode-go/deepseek-v4.1-flash` at default effort, sending only bounded, redacted excerpts to estimate `used | partial | ignored | misled`; every call is recorded in the model-call ledger and can be capped or disabled. Missed-opportunity detection flags sessions that never consulted memory even though the agent had readable matches.
+
+```bash
+brain telemetry summary --days 7        # session/model/tool usage + auto-sync state
+brain telemetry impact --days 7         # Memory Help Score, judge coverage, outcomes, missed opportunities
+brain telemetry session <sessionId>     # per-turn signals, judge verdict and feedback
+brain telemetry feedback <sessionId> helped|not_helped [--turn id] [--note "..."]
+brain telemetry miss [--days 7]         # missed-memory-opportunity samples
+brain telemetry rescore [--session id]  # recompute scores / run pending judge + missed maintenance
+brain telemetry sources                 # per-source sync status and errors
+brain telemetry config --retention-days 0 --judge-enabled true
+```
+
+The judge-aware **Memory Help Score (0-100, heuristic)** is `0.60 * helpRate + 0.25 * retrievalSuccessRate + 0.15 * adoptionRate` (judge verdict when available, deterministic signals otherwise), with sample-size warnings, deterministic-only comparison, judge coverage/agreement/misled counts and per-agent breakdowns. Causal validation stays with `brain eval-lift`. Observability retention is **forever by default** (`telemetry.retentionDays=0`); set a positive number of days later to prune only telemetry/insight rows - memory data is never touched. The Desktop GUI Analytics tab shows the same Memory Impact panel with owner feedback buttons.
+
 ## Configuration locations
 
 | Item | Windows | macOS | Linux |
@@ -185,6 +205,7 @@ Override with `--data-dir`, `--opencode-dir`, `--config`, `BRAIN_DATA_DIR`, `BRA
 | Area | Commands |
 |---|---|
 | Setup / health | `setup`, `upgrade`, `uninstall`, `init`, `migrate`, `status`, `doctor` |
+| Telemetry & insights | `telemetry sync`, `telemetry summary`, `telemetry impact`, `telemetry session`, `telemetry feedback`, `telemetry rescore`, `telemetry miss`, `telemetry sources`, `telemetry config`, `telemetry calls`, `telemetry backfill` |
 | Models | `models status`, `models test embeddings\|decisions`, `models config`, `models reembed` |
 | Memory | `remember`, `search`, `get`, `context`, `graph status\|rebuild\|explore\|path`, `revise`, `retract`, `verify`, `unverify`, `answerable`, `handoff`, `recent`, `source-add`, `page-save`, `export` |
 | Review | `review list\|show\|approve\|reject\|approve-all\|reject-all\|interactive`, `polish`, `lint`, `audit` |

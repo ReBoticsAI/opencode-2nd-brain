@@ -1,6 +1,6 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -62,7 +62,17 @@ import {
   traverseOntologyAwareGraph,
 } from "../src/core/graph.ts";
 import { augmentInitPrompt, buildSecondBrainInitPrompt } from "../src/core/init.ts";
-import { getTelemetrySummary, syncTelemetry } from "../src/core/telemetry.ts";
+import { getTelemetrySummary, listTelemetrySources, syncTelemetry } from "../src/core/telemetry.ts";
+import {
+  getMemoryImpact,
+  getSessionMemoryHelp,
+  recordInsightFeedback,
+  recordToolRetrieval,
+  runInsightsMaintenance,
+  runMissedOpportunitySweep,
+  runPendingJudgeJobs,
+  scoreSessionMemoryHelp,
+} from "../src/core/insights.ts";
 import {
   MAX_DIGEST_CHARS,
   buildSessionDigest,
@@ -74,6 +84,7 @@ import {
 } from "../src/core/mining.ts";
 import {
   DEFAULT_DREAMS_CONFIG,
+  DEFAULT_TELEMETRY_CONFIG,
   loadConfig,
   updateDreamsConfig,
   type DreamsConfig,
@@ -2529,6 +2540,10 @@ test("rpc: brain contract handlers cover read/write flows, errors, JSON safety a
     "telemetry.summary",
     "telemetry.sessions",
     "telemetry.sync",
+    "telemetry.sources",
+    "telemetry.impact",
+    "telemetry.sessionScore",
+    "telemetry.feedback",
     "telemetry.calls",
     "dreams.status",
     "dreams.list",
@@ -2560,7 +2575,7 @@ test("rpc: brain contract handlers cover read/write flows, errors, JSON safety a
 
   const meta = assertOk(await call("meta"), "meta");
   assert.equal(meta.rpcId, "brain");
-  assert.equal(meta.schemaVersion, 15);
+  assert.equal(meta.schemaVersion, 16);
   assert.ok(meta.scopes.some((scope: any) => scope.slug === "work"));
   assert.ok(meta.agents.some((agent: any) => agent.id === "build"));
 
@@ -2854,6 +2869,23 @@ test("rpc: brain contract handlers cover read/write flows, errors, JSON safety a
   assert.ok(Array.isArray(telemetryCalls.groups));
   assert.ok(Array.isArray(telemetryCalls.recent));
   assert.equal(typeof telemetryCalls.retentionDays, "number");
+  const telemetrySources = assertOk(await call("telemetry.sources"), "telemetry.sources");
+  assert.ok(Array.isArray(telemetrySources.sources));
+  const telemetryImpact = assertOk(await call("telemetry.impact", { days: 30 }), "telemetry.impact");
+  assert.equal(typeof telemetryImpact.components, "object");
+  assert.ok("score" in telemetryImpact);
+  assert.ok(telemetryImpact.judge && typeof telemetryImpact.judge.coverage !== "undefined");
+  const missingScore = assertOk(
+    await call("telemetry.sessionScore", { sessionId: "ses_missing_insights" }),
+    "telemetry.sessionScore",
+  );
+  assert.deepEqual(missingScore.scores, []);
+  const feedbackOk = assertOk(
+    await call("telemetry.feedback", { sessionId: "ses_rpc_ins_feedback", verdict: "helped", note: "rpc test" }),
+    "telemetry.feedback",
+  );
+  assert.equal(feedbackOk.feedback.verdict, "helped");
+  assert.equal(feedbackOk.feedback.session_id, "ses_rpc_ins_feedback");
   const badTelemetryCalls = await call("telemetry.calls", { groupBy: "bogus" });
   assert.equal(badTelemetryCalls.__rpcError, true);
   assert.equal(badTelemetryCalls.type, "invalid");
@@ -6192,6 +6224,19 @@ test("cli: council audits and telemetry commands", async () => {
     const calOut = JSON.parse(runCli("council", "calibration", "--json"));
     assert.equal(typeof calOut.totals.followed, "number");
     assert.ok(Array.isArray(calOut.recent));
+    const impactOut = JSON.parse(runCli("telemetry", "impact", "--days", "30", "--json"));
+    assert.equal(typeof impactOut.components, "object");
+    assert.ok("score" in impactOut);
+    assert.ok(impactOut.judge && typeof impactOut.judge.coverage !== "undefined");
+    const telemetryCfgOut = JSON.parse(runCli("telemetry", "config", "--json"));
+    assert.equal(telemetryCfgOut.retentionDays, 0);
+    assert.equal(telemetryCfgOut.judge.model, "opencode-go/deepseek-v4.1-flash");
+    assert.equal(telemetryCfgOut.judge.mode, "all");
+    const feedbackOut = JSON.parse(runCli("telemetry", "feedback", "ses_cli_feedback", "helped", "--note", "cli test", "--json"));
+    assert.equal(feedbackOut.feedback.verdict, "helped");
+    assert.equal(feedbackOut.feedback.session_id, "ses_cli_feedback");
+    const sourcesOut = JSON.parse(runCli("telemetry", "sources", "--json"));
+    assert.ok(Array.isArray(sourcesOut.sources));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -9808,5 +9853,355 @@ test("v15 autonomous Council: privacy default, owner routing, defer/retry/circui
     await pool.query("DELETE FROM council_runtime_state WHERE key = 'circuit'").catch(() => undefined);
     await pool.query("DELETE FROM model_calls WHERE feature = 'v15_budget_test'").catch(() => undefined);
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportunities, feedback, retention and RLS", async () => {
+  const db = await getPool().connect();
+  try {
+    // Ensure schema v16 is applied before direct table checks.
+    await migrate(pool);
+    const schema = await pool.query<{ max: number }>("SELECT max(version)::int AS max FROM schema_migrations");
+    assert.ok(Number(schema.rows[0]?.max) >= 16);
+  } finally {
+    db.release();
+  }
+
+  const root = mkdtempSync(join(tmpdir(), "brain-insights-"));
+  const dirA = join(root, "a");
+  const dirB = join(root, "b");
+  const dirC = join(root, "c");
+  for (const d of [dirA, dirB, dirC]) mkdirSync(d, { recursive: true });
+  const dbA = join(dirA, "opencode.db");
+  const dbB = join(dirB, "opencode.db");
+  const dbC = join(dirC, "opencode.db");
+
+  const marker = Date.now();
+  const base = Date.now() - 120_000;
+  const makeBaseDb = (dbPath: string) => {
+    const d = new DatabaseSync(dbPath);
+    d.exec(`
+      CREATE TABLE session_v2 (
+        id TEXT PRIMARY KEY, parent_id TEXT, project_id TEXT, title TEXT, directory TEXT,
+        agent TEXT, model TEXT, version TEXT, idle_outcome TEXT,
+        time_created INTEGER, time_updated INTEGER, time_idle INTEGER
+      );
+      CREATE TABLE session_message (
+        id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT
+      );
+      CREATE TABLE session_part (
+        message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, call_id TEXT,
+        time_updated INTEGER, data TEXT
+      );
+    `);
+    return d;
+  };
+  try {
+    // Source A
+    let d = makeBaseDb(dbA);
+    d.prepare("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run(
+      "ses_ins_a", null, "p1", "Insights source A", "C:/proj/ins-a", "build", JSON.stringify({ id: "m", providerID: "prov" }), "1", "succeeded", base, base + 10_000, base + 9_000,
+    );
+    d.prepare("INSERT INTO session_message VALUES (?,?,?,?,?)").run("m_a_u", "ses_ins_a", "user", base + 1_000, JSON.stringify({ time: { created: base + 1_000 }, text: "Hello A" }));
+    d.prepare("INSERT INTO session_message VALUES (?,?,?,?,?)").run("m_a_a", "ses_ins_a", "assistant", base + 2_000, JSON.stringify({ time: { created: base + 2_000 }, agent: "build", tokens: { input: 10, output: 5 }, cost: 0.01 }));
+    d.close();
+
+    // Source B
+    d = makeBaseDb(dbB);
+    d.prepare("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run(
+      "ses_ins_b", null, "p2", "Insights source B", "C:/proj/ins-b", "plan", JSON.stringify({ id: "m", providerID: "prov" }), "1", "succeeded", base, base + 10_000, base + 9_000,
+    );
+    d.prepare("INSERT INTO session_message VALUES (?,?,?,?,?)").run("m_b_u", "ses_ins_b", "user", base + 1_000, JSON.stringify({ time: { created: base + 1_000 }, text: "Hello B" }));
+    d.prepare("INSERT INTO session_message VALUES (?,?,?,?,?)").run("m_b_a", "ses_ins_b", "assistant", base + 2_000, JSON.stringify({ time: { created: base + 2_000 }, agent: "plan", tokens: { input: 7, output: 3 }, cost: 0.005 }));
+    d.close();
+
+    // Source C: two scored sessions + one missed-opportunity session.
+    const orchidQuestion = `What is the orchid deployment strategy quarterly planning for ${marker}?`;
+    const orchidAnswer = `Use blue-green rollout with canary verification; see __ITEM_ID__ and the retrieved plan.`;
+    d = makeBaseDb(dbC);
+    const insSession = d.prepare("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
+    insSession.run("ses_ins_score", null, "p3", "Orchid session", "C:/proj/ins-c", "build", JSON.stringify({ id: "m", providerID: "prov" }), "1", "succeeded", base, base + 5_000, base + 4_000);
+    insSession.run("ses_ins_misled", null, "p3", "Misled session", "C:/proj/ins-c", "build", JSON.stringify({ id: "m", providerID: "prov" }), "1", "succeeded", base, base + 5_000, base + 4_000);
+    insSession.run("ses_ins_missed", null, "p3", "Missed session", "C:/proj/ins-c", "build", JSON.stringify({ id: "m", providerID: "prov" }), "1", "succeeded", base, base + 5_000, base + 4_000);
+    const insMsg = d.prepare("INSERT INTO session_message VALUES (?,?,?,?,?)");
+    insMsg.run("m_score_u", "ses_ins_score", "user", base + 1_000, JSON.stringify({ time: { created: base + 1_000 }, text: orchidQuestion }));
+    insMsg.run("m_score_a", "ses_ins_score", "assistant", base + 2_000, JSON.stringify({ time: { created: base + 2_000 }, agent: "build", text: orchidAnswer, tokens: { input: 20, output: 8 }, cost: 0.02 }));
+    insMsg.run("m_mis_u", "ses_ins_misled", "user", base + 1_000, JSON.stringify({ time: { created: base + 1_000 }, text: "MISLED_CASE what is the orchid release plan?" }));
+    insMsg.run("m_mis_a", "ses_ins_misled", "assistant", base + 2_000, JSON.stringify({ time: { created: base + 2_000 }, agent: "build", text: "The orchid plan is definitely red-only with no verification.", tokens: { input: 15, output: 6 }, cost: 0.01 }));
+    insMsg.run("m_missed_u", "ses_ins_missed", "user", base + 1_000, JSON.stringify({ time: { created: base + 1_000 }, text: `Orchid deployment strategy quarterly planning ${marker}` }));
+    insMsg.run("m_missed_a", "ses_ins_missed", "assistant", base + 2_000, JSON.stringify({ time: { created: base + 2_000 }, agent: "build", text: "I did not check memory.", tokens: { input: 5, output: 2 }, cost: 0.001 }));
+    d.close();
+
+    const owner = await loadAccess(pool, OWNER_AGENT_ID);
+    const planned = await rememberItem(pool, owner, {
+      kind: "decision",
+      title: `Orchid deployment strategy quarterly planning ${marker}`,
+      body: "Use blue-green rollout with canary verification and rollback plan for the orchid quarterly deployment strategy.",
+      summary: "Orchid quarterly deployment plan",
+      scope: "work",
+      sensitivity: 1,
+      aliases: ["orchid plan"],
+      importance: 4,
+    });
+    const itemId = planned.item.id;
+    {
+      const upd = new DatabaseSync(dbC);
+      try {
+        const row = upd.prepare("SELECT data FROM session_message WHERE id = 'm_score_a'").get() as { data: string };
+        const data = JSON.parse(row.data);
+        data.text = String(data.text).replace("__ITEM_ID__", itemId);
+        upd.prepare("UPDATE session_message SET data = ? WHERE id = 'm_score_a'").run(JSON.stringify(data));
+      } finally {
+        upd.close();
+      }
+    }
+
+    // --- multi-source telemetry sync + unchanged fingerprint skip ---
+    const syncedA = await syncTelemetry(pool, { opencodeDbPath: dbA, sourceId: "host-a", trigger: "manual" });
+    assert.equal(syncedA.sourceId, "host-a");
+    assert.equal(syncedA.changed, true);
+    assert.equal(syncedA.sessions, 1);
+    await syncTelemetry(pool, { opencodeDbPath: dbB, sourceId: "host-b", trigger: "auto" });
+    const both = await pool.query<{ source_id: string; count: number }>(
+      "SELECT source_id, count(*)::int AS count FROM telemetry_sessions WHERE session_id IN ('ses_ins_a','ses_ins_b') GROUP BY source_id ORDER BY source_id",
+    );
+    assert.deepEqual(both.rows, [
+      { source_id: "host-a", count: 1 },
+      { source_id: "host-b", count: 1 },
+    ]);
+    const summaryA = (await getTelemetrySummary(pool, { days: 30, sourceId: "host-a" })) as any;
+    assert.equal(summaryA.stats.topLevelSessions, 1);
+    const runsBefore = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM telemetry_sync_runs WHERE source_id = 'host-a'");
+    assert.equal(runsBefore.rows[0].count, 1);
+    const skipped = await syncTelemetry(pool, { opencodeDbPath: dbA, sourceId: "host-a", trigger: "auto" });
+    assert.equal(skipped.changed, false);
+    assert.equal(skipped.skippedReason, "unchanged");
+    const runsAfterSkip = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM telemetry_sync_runs WHERE source_id = 'host-a'");
+    assert.equal(runsAfterSkip.rows[0].count, 1);
+    const forced = await syncTelemetry(pool, { opencodeDbPath: dbA, sourceId: "host-a", trigger: "manual", force: true });
+    assert.equal(forced.changed, true);
+    const sources = await listTelemetrySources(pool);
+    assert.ok(sources.some((s: any) => s.source_id === "host-a"));
+    assert.ok(sources.some((s: any) => s.source_id === "host-b"));
+
+    // Sync source C for the insight sessions.
+    await syncTelemetry(pool, { opencodeDbPath: dbC, sourceId: "host-c", trigger: "manual" });
+
+    const telemetryConfig = {
+      ...DEFAULT_TELEMETRY_CONFIG,
+      judge: {
+        ...DEFAULT_TELEMETRY_CONFIG.judge,
+        enabled: true,
+        mode: "all" as const,
+        maxCallsPerDay: 200,
+      },
+    };
+
+    // --- retrieval events + deterministic scoring ---
+    const hit = {
+      ownerId: itemId,
+      ownerType: "item",
+      title: planned.item.title,
+      scope: "work",
+      sensitivity: 1,
+      snippet: planned.item.body.slice(0, 120),
+      score: 0.92,
+      matchedBy: ["lexical", "vector"],
+      verified: false,
+    };
+    await recordToolRetrieval(pool, {
+      tool: "search",
+      query: "orchid deployment strategy",
+      context: { sessionID: "ses_ins_score", agent: "build", messageID: "m_score_a", id: "call_ins_score_1" },
+      startedAt: Date.now() - 5,
+      sourceId: "host-c",
+      value: [hit],
+    });
+    await recordToolRetrieval(pool, {
+      tool: "search",
+      query: "MISLED_CASE orchid release plan",
+      context: { sessionID: "ses_ins_misled", agent: "build", messageID: "m_mis_a", id: "call_ins_misled_1" },
+      startedAt: Date.now() - 5,
+      sourceId: "host-c",
+      value: [hit],
+    });
+    const evCount = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM memory_retrieval_events WHERE session_id IN ('ses_ins_score','ses_ins_misled')");
+    assert.equal(evCount.rows[0].count, 2);
+
+    const scoredScore = await scoreSessionMemoryHelp(pool, "ses_ins_score", {
+      sourceId: "host-c",
+      dbPath: dbC,
+      telemetryConfig,
+    });
+    assert.equal(scoredScore.turns, 1);
+    assert.equal(scoredScore.pendingJudge, 1);
+    const scoredMisled = await scoreSessionMemoryHelp(pool, "ses_ins_misled", {
+      sourceId: "host-c",
+      dbPath: dbC,
+      telemetryConfig,
+    });
+    assert.equal(scoredMisled.turns, 1);
+    assert.equal(scoredMisled.pendingJudge, 1);
+    const scoreRow = (await pool.query<any>("SELECT * FROM memory_help_scores WHERE session_id = 'ses_ins_score'")).rows[0];
+    assert.equal(scoreRow.heuristic_outcome, "helped");
+    assert.equal(scoreRow.heuristic_confidence, "high");
+    assert.equal(scoreRow.judge_status, "pending");
+    assert.equal(scoreRow.outcome, "helped");
+    const signals = scoreRow.signals;
+    assert.ok(signals.citedRefs.some((c: any) => c.id === itemId && c.via === "id"));
+
+    // --- judge queue with mocked runner (no real model calls) ---
+    const judgeResult = await runPendingJudgeJobs(pool, {
+      telemetryConfig,
+      dbPath: dbC,
+      limit: 5,
+      runner: async (input) => {
+        if (input.agent !== "memory-judge") throw new Error("unexpected judge agent");
+        assert.ok(input.model === "opencode-go/deepseek-v4.1-flash");
+        if (input.prompt.includes("MISLED_CASE")) {
+          return {
+            answer: JSON.stringify({
+              usage: "misled",
+              helpfulness: 0,
+              confidence: "high",
+              reason: "Retrieved memory was used to make an incorrect claim.",
+              evidence_refs: [itemId],
+            }),
+            tokens: { input: 30, output: 12 },
+            cost: 0.0002,
+            durationMs: 8,
+          };
+        }
+        return {
+          answer: JSON.stringify({
+            usage: "used",
+            helpfulness: 0.9,
+            confidence: "high",
+            reason: "Answer cited the retrieved orchid plan.",
+            evidence_refs: [itemId],
+          }),
+          tokens: { input: 25, output: 10 },
+          cost: 0.0001,
+          durationMs: 6,
+        };
+      },
+    });
+    assert.ok(judgeResult.ok >= 2, JSON.stringify(judgeResult));
+    const helpedRow = (await pool.query<any>("SELECT * FROM memory_help_scores WHERE session_id = 'ses_ins_score'")).rows[0];
+    assert.equal(helpedRow.judge_status, "ok");
+    assert.equal(helpedRow.judge_usage, "used");
+    assert.equal(helpedRow.outcome, "helped");
+    assert.equal(Number(helpedRow.score), 0.9);
+    const misledRow = (await pool.query<any>("SELECT * FROM memory_help_scores WHERE session_id = 'ses_ins_misled'")).rows[0];
+    assert.equal(misledRow.judge_status, "ok");
+    assert.equal(misledRow.judge_usage, "misled");
+    assert.equal(misledRow.outcome, "misled");
+    assert.equal(Number(misledRow.score), 0);
+    const judgeCalls = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM model_calls WHERE feature = 'insight_judge' AND status = 'ok' AND metadata->>'sessionId' IN ('ses_ins_score','ses_ins_misled')");
+    assert.ok(judgeCalls.rows[0].count >= 2);
+
+    // --- missed opportunity detection ---
+    const missedFirst = await runMissedOpportunitySweep(pool, { dbPath: dbC, limit: 20, telemetryConfig });
+    assert.ok(missedFirst.flagged >= 1, JSON.stringify(missedFirst));
+    const missedRows = await pool.query<any>("SELECT * FROM memory_help_scores WHERE session_id = 'ses_ins_missed' AND turn_id LIKE 'missed:%'");
+    assert.equal(missedRows.rows.length, 1);
+    assert.equal(missedRows.rows[0].outcome, "missed_opportunity");
+    assert.equal(missedRows.rows[0].source_id, "host-c");
+    assert.ok(missedRows.rows[0].signals.promptExcerpt.includes("Orchid"));
+    assert.ok(Array.isArray(missedRows.rows[0].signals.candidateRefs) && missedRows.rows[0].signals.candidateRefs.length > 0);
+    const missedAgain = await runMissedOpportunitySweep(pool, { dbPath: dbC, limit: 20, telemetryConfig });
+    assert.equal(missedAgain.flagged, 0);
+    const missedCount = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM memory_help_scores WHERE session_id = 'ses_ins_missed'");
+    assert.equal(missedCount.rows[0].count, 1);
+
+    // --- owner feedback + impact report ---
+    const fb = await recordInsightFeedback(pool, {
+      sessionId: "ses_ins_score",
+      verdict: "helped",
+      note: "The answer used the retrieved plan.",
+    });
+    assert.equal(fb.verdict, "helped");
+    const sessionDetail = await getSessionMemoryHelp(pool, "ses_ins_score");
+    assert.ok(sessionDetail.scores.length >= 1);
+    assert.ok(sessionDetail.feedback.length >= 1);
+    const impact = (await getMemoryImpact(pool, { days: 30, sourceId: "host-c", minSample: 1 })) as any;
+    assert.ok(impact.score !== null, JSON.stringify(impact));
+    assert.equal(impact.activeSessions, 3);
+    assert.equal(impact.components.turnsWithHits, 2);
+    assert.equal(impact.components.helpTurns, 1);
+    assert.equal(impact.components.helpRate, 0.5);
+    assert.equal(impact.judge.judged, 2);
+    assert.equal(impact.judge.misledCount, 1);
+    assert.equal(impact.judge.helpRate, 0.5);
+    assert.equal(impact.missedOpportunity.sessions, 1);
+    assert.equal(impact.feedback.helped, 1);
+    assert.ok(impact.recentSessions.length >= 3);
+    assert.ok(impact.telemetry.judge.model === "opencode-go/deepseek-v4.1-flash");
+    assert.equal(impact.telemetry.retentionDays, 0);
+    assert.equal(impact.telemetry.autoSync, true);
+
+    // --- retention option: default forever (0) keeps old rows; positive N prunes only observability ---
+    const oldEvent = await pool.query<{ id: string }>(
+      `INSERT INTO memory_retrieval_events (source_id, session_id, agent, tool, query, created_at)
+       VALUES ('retention-host', 'ses_old', 'build', 'search', 'old query', now() - interval '10 days') RETURNING id`,
+    );
+    const oldScore = await pool.query<{ id: string }>(
+      `INSERT INTO memory_help_scores (source_id, session_id, turn_id, agent, heuristic_outcome, heuristic_confidence, outcome, confidence, scored_at)
+       VALUES ('retention-host', 'ses_old', 'old-turn', 'build', 'no_hits', 'low', 'no_hits', 'low', now() - interval '10 days') RETURNING id`,
+    );
+    const keepConfig = {
+      ...telemetryConfig,
+      retentionDays: 0,
+      judge: { ...telemetryConfig.judge, enabled: false },
+    };
+    await runInsightsMaintenance(pool, { telemetryConfig: keepConfig, dbPath: dbC, scoreLimit: 1, missedLimit: 1 });
+    assert.equal(
+      (await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM memory_retrieval_events WHERE id = $1", [oldEvent.rows[0].id])).rows[0].count,
+      1,
+    );
+    const pruneConfig = { ...keepConfig, retentionDays: 7 };
+    const pruned = await runInsightsMaintenance(pool, { telemetryConfig: pruneConfig, dbPath: dbC, scoreLimit: 1, missedLimit: 1 });
+    assert.ok(Number(pruned.pruned.retrievalEvents || 0) >= 1);
+    assert.equal(
+      (await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM memory_retrieval_events WHERE id = $1", [oldEvent.rows[0].id])).rows[0].count,
+      0,
+    );
+    assert.equal(
+      (await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM memory_help_scores WHERE id = $1", [oldScore.rows[0].id])).rows[0].count,
+      0,
+    );
+    // Knowledge rows are untouched by retention.
+    assert.equal(
+      (await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM items WHERE id = $1", [itemId])).rows[0].count,
+      1,
+    );
+
+    // --- RLS: new insight/telemetry-source tables are owner-only ---
+    const restricted = await pool.connect();
+    try {
+      await restricted.query("BEGIN");
+      await restricted.query("SET LOCAL ROLE brain_reader");
+      await restricted.query("SELECT set_config('brain.agent_id', 'build', true)");
+      for (const table of ["telemetry_sources", "memory_retrieval_events", "memory_help_scores", "memory_insight_feedback"]) {
+        const denied = await restricted.query<{ count: number }>(`SELECT count(*)::int AS count FROM ${table}`);
+        assert.equal(denied.rows[0].count, 0, `${table} should be invisible to restricted brain_reader`);
+      }
+      await restricted.query("ROLLBACK");
+    } finally {
+      restricted.release();
+    }
+    const ownerRead = await pool.connect();
+    try {
+      await ownerRead.query("BEGIN");
+      await ownerRead.query("SET LOCAL ROLE brain_reader");
+      await ownerRead.query("SELECT set_config('brain.is_owner', 'on', true)");
+      const allowed = await ownerRead.query<{ count: number }>("SELECT count(*)::int AS count FROM memory_retrieval_events");
+      assert.ok(allowed.rows[0].count >= 2);
+      await ownerRead.query("ROLLBACK");
+    } finally {
+      ownerRead.release();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

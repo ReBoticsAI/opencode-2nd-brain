@@ -157,12 +157,13 @@ import {
   requireScope,
   type Access,
 } from "./core/policy.ts";
-import { getTelemetrySummary, syncTelemetry } from "./core/telemetry.ts";
+import { getTelemetrySummary, listTelemetrySources, syncTelemetry } from "./core/telemetry.ts";
+import { getMemoryImpact, getSessionMemoryHelp, recordInsightFeedback } from "./core/insights.ts";
 import { chunkText, normalizeAliases, redactSecrets } from "./core/text.ts";
 import { BrainRpc } from "./rpc.ts";
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc";
 
-const BRAIN_VERSION = "0.1.0";
+const BRAIN_VERSION = "0.2.0";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ALL_TOKENS = new Set(["all", "any", "*"]);
 
@@ -2754,10 +2755,12 @@ export function createBrainRpcHandlers(
         const days = optionalIntOption(input.days, "days", 1, 3650);
         const project = optionalString(input.project, "project");
         const agent = optionalString(input.agent, "agent");
+        const sourceId = optionalString(input.sourceId, "sourceId");
         return getTelemetrySummary(pool, {
           ...(days !== undefined ? { days } : {}),
           project: project ?? "",
           agent: agent ?? "",
+          sourceId: sourceId ?? "",
         });
       }),
 
@@ -2773,12 +2776,22 @@ export function createBrainRpcHandlers(
         const pool = poolProvider();
         const dbPath =
           optionalString(input.db, "db") ?? optionalString(input.opencodeDbPath, "opencodeDbPath");
-        const summary = await syncTelemetry(pool, dbPath ? { opencodeDbPath: dbPath } : {});
+        const sourceId = optionalString(input.sourceId, "sourceId");
+        const force = input.force === true;
+        const summary = await syncTelemetry(pool, {
+          ...(dbPath ? { opencodeDbPath: dbPath } : {}),
+          ...(sourceId ? { sourceId } : {}),
+          trigger: "manual",
+          force,
+        });
         await recordAudit(pool, {
           agentId: OWNER_AGENT_ID,
           action: "telemetry_sync",
           allowed: true,
           detail: {
+            sourceId: summary.sourceId,
+            trigger: summary.trigger,
+            changed: summary.changed,
             sessions: summary.sessions,
             topLevelSessions: summary.topLevelSessions,
             subagentSessions: summary.subagentSessions,
@@ -2787,6 +2800,54 @@ export function createBrainRpcHandlers(
           },
         });
         return { summary };
+      }),
+
+    "telemetry.sources": (_rawInput, context) =>
+      guard(context, async () => {
+        return { sources: await listTelemetrySources(poolProvider()) };
+      }),
+
+    "telemetry.impact": (rawInput, context) =>
+      guard(context, async () => {
+        const input = (rawInput ?? {}) as Record<string, any>;
+        const days = input.days !== undefined ? intOption(input.days, "days", 30, 1, 3650) : 30;
+        return await getMemoryImpact(poolProvider(), {
+          days,
+          agent: optionalString(input.agent, "agent") ?? "",
+          project: optionalString(input.project, "project") ?? "",
+          sourceId: optionalString(input.sourceId, "sourceId") ?? "",
+        });
+      }),
+
+    "telemetry.sessionScore": (rawInput, context) =>
+      guard(context, async () => {
+        const input = (rawInput ?? {}) as Record<string, any>;
+        const sessionId = requiredText(input.sessionId, "sessionId");
+        return await getSessionMemoryHelp(poolProvider(), sessionId);
+      }),
+
+    "telemetry.feedback": (rawInput, context) =>
+      guard(context, async () => {
+        const input = (rawInput ?? {}) as Record<string, any>;
+        const sessionId = requiredText(input.sessionId, "sessionId");
+        const verdict = requiredText(input.verdict, "verdict");
+        const note = optionalString(input.note, "note");
+        const turnId = optionalString(input.turnId, "turnId");
+        const pool = poolProvider();
+        const feedback = await recordInsightFeedback(pool, {
+          sessionId,
+          turnId: turnId ?? null,
+          verdict,
+          ...(note !== undefined ? { note } : {}),
+          actor: OWNER_AGENT_ID,
+        });
+        await recordAudit(pool, {
+          agentId: OWNER_AGENT_ID,
+          action: "insight_feedback",
+          allowed: true,
+          detail: { sessionId, turnId: turnId ?? null, verdict: String(feedback.verdict ?? verdict) },
+        });
+        return { feedback };
       }),
 
     "telemetry.calls": (rawInput, context) =>

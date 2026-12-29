@@ -53,7 +53,7 @@ Default: `~/.config/opencode` (`%USERPROFILE%\.config\opencode` on Windows). Ove
 6. **OpenCode wiring**:
    - `opencode.json`: adds `<dataDir>/app` (and `<dataDir>/app/gui` when enabled) to `plugins` and `<dataDir>/app/skills` to `skills`, preserving all other keys and entries; removes the GUI entry when `--gui off`/headless.
    - `AGENTS.md`: merges the managed block between `<!-- second-brain:global:v1 -->` and `<!-- /second-brain:global:v1 -->`, replacing an older block in place and preserving surrounding content and line endings.
-   - `agents/`: installs hidden agent templates (`dreamer.md`, `ontology-builder.md`, `council-*.md`), backing up any conflicting files. Unrelated agent files are left untouched.
+   - `agents/`: installs hidden agent templates (`dreamer.md`, `ontology-builder.md`, `memory-judge.md`, `council-*.md`), backing up any conflicting files. Unrelated agent files are left untouched.
 7. **Manifest** - writes `<dataDir>/setup-manifest.json` with installed paths, plugin paths, skills path, models, and agent list for safe upgrades/uninstalls.
 8. **Provider probes** - checks embeddings health with the written config and, when OpenCode Go triage is enabled, runs a System 1 test. Failures are reported as warnings; the install still succeeds and lexical/graph retrieval works without embeddings.
 
@@ -141,4 +141,4 @@ brain status
 brain doctor
 ```
 
-`brain doctor` checks config, database connectivity, schema version, RLS coverage, pgvector/pgGraph, embedding state, decisions/triage, and model providers. Warnings about unavailable embeddings mean semantic search is degraded until a provider is reachable; lexical and graph retrieval still function.
+`brain doctor` checks config, database connectivity, schema version (16), 45-table RLS coverage, pgvector/pgGraph, embedding state, decisions/triage, telemetry auto-sync/judge config, and model providers. Warnings about unavailable embeddings mean semantic search is degraded until a provider is reachable; lexical and graph retrieval still function. Setup also prints the memory-judge notice (enabled by default, `opencode-go/deepseek-v4.1-flash` default effort, bounded/redacted excerpts) and writes a `telemetry` block with defaults; observability retention defaults to `0` (forever).
