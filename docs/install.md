@@ -21,7 +21,7 @@ npm install -g opencode-2nd-brain
 brain setup
 ```
 
-`brain setup` copies the package (including `src/`, `gui/`, `deploy/`, `skills/`, `docs/`) into a managed app directory under the data dir, installs production dependencies there, and never modifies the npm package cache. Upgrades replace the managed copy.
+`brain setup` copies the package (including `dist/`, `gui/`, `deploy/`, `skills/`, `docs/`, `README.md`, and `LICENSE`) into a managed app directory under the data dir, installs production dependencies there, and never modifies the npm package cache. Upgrades replace the managed copy, including installed skills, docs, and agent templates, and rewrite the managed `AGENTS.md` block from the latest template.
 
 ### Data directory
 
@@ -47,13 +47,14 @@ Default: `~/.config/opencode` (`%USERPROFILE%\.config\opencode` on Windows). Ove
    - Embeddings provider (`opencode-go` preferred when OpenCode Go credentials are present, otherwise `custom`; `local` is a compatibility option only),
    - Custom embeddings URL/model/API key (if custom),
    - System 1 triage (`yes` only when OpenCode Go Jev is available; otherwise disabled automatically).
-3. **Package install** - copies the package into `<dataDir>/app`, copies `docker-compose.yml`, `pg-image/`, and `scripts/`, and runs `npm install --omit=dev` if dependencies are not present yet.
+3. **Package install** - copies the package into `<dataDir>/app` (including `gui/`, `deploy/`, `skills/`, and `docs/`), copies `docker-compose.yml`, `pg-image/`, and `scripts/`, and runs `npm install --omit=dev` if dependencies are not present yet.
 4. **Database bootstrap** - generates a random password and `<dataDir>/.env` (mode 0600) if missing, starts `docker compose -f <dataDir>/docker-compose.yml --project-name <project> up -d --build`, waits for `pg_isready`, then runs migrations and default scope/agent/grant seeding.
 5. **Config write** - writes `<opencodeDir>/brain.json` (0600). Existing file contents are backed up under `<dataDir>/backups/setup-<timestamp>/` before overwrite.
 6. **OpenCode wiring**:
    - `opencode.json`: adds `<dataDir>/app` (and `<dataDir>/app/gui` when enabled) to `plugins` and `<dataDir>/app/skills` to `skills`, preserving all other keys and entries; removes the GUI entry when `--gui off`/headless.
-   - `AGENTS.md`: merges the managed block between `<!-- second-brain:global:v1 -->` and `<!-- /second-brain:global:v1 -->`, replacing an older block in place and preserving surrounding content and line endings.
-   - `agents/`: installs hidden agent templates (`dreamer.md`, `ontology-builder.md`, `memory-judge.md`, `council-*.md`), backing up any conflicting files. Unrelated agent files are left untouched.
+   - `AGENTS.md`: merges the managed block between `<!-- second-brain:global:v1 -->` and `<!-- /second-brain:global:v1 -->`, replacing an older block in place with the latest packaged `deploy/AGENTS.global.md` template (including observability guidance) while preserving surrounding content and line endings.
+   - `agents/`: installs/refreshes hidden agent templates (`dreamer.md`, `ontology-builder.md`, `memory-judge.md`, `council-*.md`), backing up any conflicting files. Unrelated agent files are left untouched.
+   - `skills/` and `docs/`: copied with the package into `<dataDir>/app/skills` and `<dataDir>/app/docs`, so upgrades refresh installed skills and reference docs.
 7. **Manifest** - writes `<dataDir>/setup-manifest.json` with installed paths, plugin paths, skills path, models, and agent list for safe upgrades/uninstalls.
 8. **Provider probes** - checks embeddings health with the written config and, when OpenCode Go triage is enabled, runs a System 1 test. Failures are reported as warnings; the install still succeeds and lexical/graph retrieval works without embeddings.
 
@@ -110,7 +111,7 @@ npm install -g opencode-2nd-brain@latest
 brain upgrade
 ```
 
-`brain upgrade` re-runs setup in upgrade mode: it preserves your models, embedding provider, triage setting, Council policy, and database credentials; replaces managed app files; refreshes Compose/image files; starts the stack when needed; re-runs migrations + seed; and re-applies OpenCode wiring. Backups of changed config files are placed in `<dataDir>/backups/setup-<timestamp>/`. Run `brain doctor` afterwards.
+`brain upgrade` re-runs setup in upgrade mode: it preserves your models, embedding provider, triage setting, Council policy, telemetry settings, and database credentials; replaces managed app files (including `skills/`, `docs/`, and agent templates); refreshes Compose/image files; starts the stack when needed; re-runs migrations + seed; and re-applies OpenCode wiring, including rewriting the managed `AGENTS.md` block with the current template. Backups of changed config files are placed in `<dataDir>/backups/setup-<timestamp>/`. Run `brain doctor` afterwards.
 
 ## Uninstall
 

@@ -29,6 +29,13 @@ In Code Mode the tools are `tools.brain.*` methods: `context`, `search`, `get`, 
 - Auto-rejected candidates are retracted and reconsidered only on genuinely new evidence. Do not resubmit duplicates to force approval; the owner can restore a rejection from its Council run/audit.
 - Agent `retract` on active memory records a retraction request for owner confirmation in full-auto rather than removing the active memory immediately.
 
+## Memory observability
+
+- Brain retrieval tools record owner-only retrieval events and score each turn with deterministic signals plus a default-on hidden `memory-judge` agent (bounded, redacted excerpts). Cite retrieved item ids or slugs when memory informs an answer so citation signals remain accurate.
+- Do not call `memory-judge` directly, write to telemetry/insight tables, or treat missed-opportunity flags as proof of a miss.
+- Memory Help Score and judge verdicts are observational heuristics, not causal evidence. When asked about memory quality, report the heuristic plus sample size and judge coverage (`brain telemetry impact`); use `brain eval-lift` for causal validation.
+- Owner feedback is explicit and owner-recorded via `brain telemetry feedback <sessionId> helped|not_helped ...` or the Desktop GUI Analytics panel; agents do not record owner feedback on the owner's behalf.
+
 ## Boundary: memory, not a mirror
 
 Second Brain stores **what we learned, decided, tried and why, plus where to find the details**. It is not a copy of app data or code.

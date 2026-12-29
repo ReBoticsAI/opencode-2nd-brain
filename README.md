@@ -63,7 +63,7 @@ Based on the public documentation above, these are the capabilities that are uni
 
 5. **A fuller data-quality and lifecycle model.** Beyond add/search, Second Brain has aliases, separate owner verification and Council certification, answerability checks before answering, handoff episodes, compiled wiki pages with compile/lint skills, Markdown export, an eval harness (`brain eval`, `brain eval-lift`), session telemetry, model-call cost accounting, and a comprehensive audit log. Other projects have useful subsets - checkpoints, tiers, links, summaries, dedupe, auto-compression - but not this combined gate, verification, and audit model.
 
-6. **Deep OpenCode integration.** Second Brain ships a server plugin exposing `tools.brain.*` in Code Mode, session briefing/context hooks, a write gateway, `/init` augmentation, slash commands, five skills, hidden agents (`dreamer`, `ontology-builder`, `council-*`), an optional native OpenCode Desktop GUI panel over server RPC, and a full CLI. claude-mem and agentmemory have broad multi-agent support; Mind, Basic Memory, and Mem0 are MCP/SDK-based. opencode-mem is also OpenCode-native, with its own strengths (local vector DB, idle auto-capture, web UI, Markdown vault, backup/sync), but it does not have Second Brain's scope/RLS layer, ontology, or Council.
+6. **Deep OpenCode integration.** Second Brain ships a server plugin exposing `tools.brain.*` in Code Mode, session briefing/context hooks, a write gateway, `/init` augmentation, slash commands, five skills, hidden agents (`dreamer`, `ontology-builder`, `memory-judge`, `council-*`), an optional native OpenCode Desktop GUI panel over server RPC, and a full CLI. claude-mem and agentmemory have broad multi-agent support; Mind, Basic Memory, and Mem0 are MCP/SDK-based. opencode-mem is also OpenCode-native, with its own strengths (local vector DB, idle auto-capture, web UI, Markdown vault, backup/sync), but it does not have Second Brain's scope/RLS layer, ontology, or Council.
 
 7. **Recovery and operations as a first-class feature.** Second Brain has one-command cross-platform setup/upgrade/uninstall, a portable Docker Compose stack, `brain doctor`, checksummed logical backup/restore, an automatic pre-restore safety backup when `--force` replaces a database, cluster-role recovery for fresh machines, `brain setup --restore`, and schema/RLS/pgGraph verification. Other projects may offer export, sync, or cloud backup (opencode-mem export/sync, claude-mem and Basic Memory cloud sync, Mind autosync); none documents a checksummed restore and fresh-machine recovery flow with RLS and pgGraph re-verification.
 
@@ -72,7 +72,7 @@ Based on the public documentation above, these are the capabilities that are uni
 ### Where other projects are ahead
 
 - **Install friction:** Mind, opencode-mem, claude-mem, agentmemory, Basic Memory, and Mem0's library mode do not require Docker or a PostgreSQL server. Second Brain does.
-- **Cross-agent reach:** Mind, claude-mem, agentmemory, Mem0, and Basic Memory work across many agents via MCP, SDKs, or hooks. Second Brain 0.2.1 is intentionally OpenCode-native and does not ship an MCP server.
+- **Cross-agent reach:** Mind, claude-mem, agentmemory, Mem0, and Basic Memory work across many agents via MCP, SDKs, or hooks. Second Brain 0.2.2 is intentionally OpenCode-native and does not ship an MCP server.
 - **Communities and benchmarks:** claude-mem, Mem0, and agentmemory have much larger communities; several projects publish benchmark numbers or polished comparisons. Second Brain ships a deterministic eval harness and answer-lift runner, but does not yet publish a public benchmark leaderboard.
 - **Plain-file ownership:** Basic Memory is Markdown-first, and Mind/opencode-mem offer optional Markdown vaults/autosync. Second Brain's primary store is PostgreSQL; pages can be exported to Markdown, but the database is the source of truth.
 - **Hosted/cloud convenience:** Mem0 Platform, claude-mem Cloud Sync, and Basic Memory Cloud offer managed sync. Second Brain is self-hosted on your machine by design.
@@ -116,11 +116,13 @@ Then:
 1. Resolves cross-platform paths and detects an existing managed install, OpenCode config dir, Desktop app, and Docker Compose.
 2. Lets you select available OpenCode models for the Council seats, Dreams, and ontology compile (or pass them as flags; `--yes` accepts defaults).
 3. Selects embeddings: **OpenCode Go** `qwen3-embedding-8b` when credentials work, otherwise prompts for a **custom OpenAI-compatible** `/embeddings` endpoint (1024 dimensions required). Triages with OpenCode Go `jev-1.16` only when available; otherwise sets `council.triageEnabled=false`.
-4. Copies the package into a managed app directory (for example `~/.local/share/second-brain/app` on Linux) and installs production dependencies there.
+4. Copies the package into a managed app directory (for example `~/.local/share/second-brain/app` on Linux) - including `gui/`, `deploy/`, `skills/`, and `docs/` - and installs production dependencies there.
 5. Generates database credentials in `<dataDir>/.env` (mode 0600), copies the portable Compose stack, builds/starts the PostgreSQL 18 + pgvector + pgGraph container, waits for health, and runs migrations + default seed.
-6. Writes `<opencodeDir>/brain.json` (0600), adding the server plugin (and optionally the Desktop GUI plugin) to `opencode.json`, adding the skills path, installing hidden agent templates, and merging a fenced Second Brain block into `AGENTS.md`.
+6. Writes `<opencodeDir>/brain.json` (0600), adding the server plugin (and optionally the Desktop GUI plugin) to `opencode.json`, adding the skills path, installing/refreshing hidden agent templates, and merging a fenced Second Brain policy block into `AGENTS.md` from the packaged `deploy/AGENTS.global.md` template.
 7. Records a setup manifest for safe upgrades/uninstalls and probes embeddings/triage, reporting warnings without failing setup if a provider is temporarily unavailable.
 8. Prints an explicit **privacy-off** Council notice.
+
+`brain upgrade` refreshes managed app files (including installed skills, docs, and agent templates), rewrites the managed `AGENTS.md` block with the current template, and preserves your settings.
 
 Use `brain setup --dry-run` to see the plan without writing anything.
 

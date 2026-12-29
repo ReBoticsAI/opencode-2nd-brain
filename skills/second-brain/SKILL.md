@@ -79,6 +79,13 @@ If a project has a legacy repo memory file (for example `.opencode/memory/MEMORY
 9. **Correct, don't duplicate.** Use `tools.brain.revise` for changes and `tools.brain.retract` for wrong/obsolete items; prefer `contradicts` edges when two sources disagree.
 10. **Handoff at the end of substantial work.** Save a short `tools.brain.handoff` into the project's scope: what was done, decisions, open threads and next step, plus pointers to details.
 
+## Observability and feedback
+
+- Every retrieval tool call is recorded owner-only and each turn is scored with deterministic signals (citations, content overlap, follow-up tool use) plus a default-on LLM judge (`opencode-go/deepseek-v4.1-flash`, bounded/redacted excerpts) run as the hidden `memory-judge` agent. Cite item ids/slugs when memory informs an answer so citations remain detectable.
+- Missed-opportunity detection evaluates only post-v16 sessions with zero retrievals using lexical/trigram plus semantic matching; flags are advisory review suggestions, not proof of a miss.
+- Owner-facing commands: `brain telemetry impact`, `brain telemetry session <id>`, `brain telemetry miss`, `brain telemetry feedback <id> helped|not_helped`, and `brain telemetry config`. The Desktop GUI Analytics tab shows the same Memory Impact panel with feedback buttons.
+- Do not call `memory-judge` directly or write telemetry/insight tables. Memory Help Score is a heuristic, not causal evidence; use `brain eval-lift` for causal A/B validation.
+
 ## Notes
 
 - Memory writes redact credential-like patterns automatically, but do not rely on that: avoid pasting secrets.

@@ -63,12 +63,13 @@ Notes:
 
 - Package name: `opencode-2nd-brain`; CLI bin: `brain` (via `bin/brain.mjs` -> `dist/cli.js`).
 - The published package exports compiled `dist/index.js` (server plugin entry) and `dist/rpc.js`, and includes `dist`, `gui`, `bin`, `deploy`, `skills`, `evals`, `docs`, `README.md`, `LICENSE` (not tests, not `src`, not node_modules).
-- Managed installs copy `dist` and `package.json` into `<dataDir>/app` and install production dependencies there; OpenCode loads the compiled server plugin, while `gui/init.ts` remains a folder plugin loaded by Desktop outside `node_modules`.
+- Managed installs copy the package payload (`dist`, `gui`, `bin`, `deploy`, `skills`, `docs`, `README.md`, `LICENSE`, and package manifests) into `<dataDir>/app` and install production dependencies there; OpenCode loads the compiled server plugin, while `gui/init.ts` remains a folder plugin loaded by Desktop outside `node_modules`. `brain upgrade` replaces that payload (including installed skills/docs) and rewrites the managed `AGENTS.md` block from `deploy/AGENTS.global.md`.
 - Before running setup from a source checkout, run `npm run build`; published tarballs already include `dist`.
 - `npm pack --dry-run` should list the runtime assets and migrations under `dist/core/migrations`.
 - `.github/workflows/release.yml` triggers on `v*` tags: runs checks, publishes the pg image to GHCR (`ghcr.io/<owner>/second-brain-pg:<version>` and `:latest`), and publishes the npm package with provenance when the `NPM_TOKEN` repository secret is configured (otherwise the npm step is skipped with a warning; publish manually with `npm login && npm publish --access public`).
 - To publish from a workstation instead: `npm login`, `npm publish --access public --provenance` (or `npm publish --access public`), and optionally `docker build -t ghcr.io/<owner>/second-brain-pg:1.2.1 deploy/pg-image && docker push ...`.
-- Update the version in `package.json`, `gui/package.json` (metadata only), and `src/core/setup.ts` `appVersion` when cutting a release.
+- Keep behavior in sync across README, docs, skills, `deploy/AGENTS.global.md`, `deploy/.env.example`, and agent templates; setup/upgrade copies package `skills/`/`docs/` and rewrites the managed `AGENTS.md` block on upgrade.
+- Update the version in `package.json`, `package-lock.json`, `gui/package.json` (metadata only), `gui/plugin.toml`, `src/rpc-handlers.ts` (`BRAIN_VERSION`), `src/core/setup.ts` (`appVersion`), `src/core/backup.ts`, and version references in `README.md`/`docs/development.md` when cutting a release.
 
 ## Manual clean-machine smoke test
 
@@ -76,7 +77,7 @@ With Docker available and a fresh temporary HOME/profile:
 
 ```bash
 npm pack
-npm install -g ./opencode-2nd-brain-0.2.1.tgz
+npm install -g ./opencode-2nd-brain-0.2.2.tgz
 brain setup --dry-run --yes \
   --council-model opencode-go/deepseek-v4.1-flash#max \
   --dreams-model opencode-go/deepseek-v4.1-flash#low \

@@ -8,9 +8,9 @@
 | Core library | `src/core/` | Database access, migrations, scopes/grants/RLS policy, memory CRUD + hybrid search, graph/ontology, embeddings/decisions/model providers, Dreams, Council, notifications, telemetry, eval, setup, backup. |
 | CLI | `src/cli.ts`, `bin/brain.mjs` | `brain` command for setup/upgrade/uninstall, health, memory operations, models, Council, Dreams, ontology, backups, evals. |
 | Desktop GUI (optional) | `gui/` | Native OpenCode Desktop panel (`plugin.toml`, `init.ts`) that talks only to the server plugin over server RPC (`gui/RPC.md`). Never opens PostgreSQL or `opencode.db` directly. |
-| Skills | `skills/` | `second-brain`, `brain-consolidate`, `wiki-compile`, `wiki-lint`, `ontology` - loaded globally via the `skills` path in `opencode.json`. |
-| Agent templates | `deploy/opencode-agents/` | Hidden `dreamer`, `ontology-builder`, and `council-*` agents with tools denied; invoked headlessly for structured JSON generations. |
-| Global policy | `deploy/AGENTS.global.md` | Managed block merged into `<opencodeDir>/AGENTS.md` explaining the memory boundary, workflow, Council semantics, and scope fencing. |
+| Skills | `skills/` | `second-brain`, `brain-consolidate`, `wiki-compile`, `wiki-lint`, `ontology` - loaded globally via the `skills` path in `opencode.json`, copied into `<dataDir>/app/skills` and refreshed on upgrade. |
+| Agent templates | `deploy/opencode-agents/` | Hidden `dreamer`, `ontology-builder`, `memory-judge`, and `council-*` agents with tools denied; installed/refreshed under `<opencodeDir>/agents/` and invoked headlessly for structured JSON generations. |
+| Global policy | `deploy/AGENTS.global.md` | Managed block merged into `<opencodeDir>/AGENTS.md` and refreshed on setup/upgrade; explains the memory boundary, workflow, Council semantics, observability/feedback rules, and scope fencing. |
 | Database stack | `deploy/docker-compose.yml`, `deploy/pg-image/`, `deploy/scripts/pggraph-setup.sql` | PostgreSQL 18 + pgvector + pg_trgm + pgGraph 1.2.1 in a portable Docker Compose stack. |
 | Evals | `evals/` | Deterministic retrieval/answerability harness examples and answer-lift A/B runner format. |
 | Insights | `src/core/insights.ts`, `src/core/telemetry-schedule.ts`, `deploy/opencode-agents/memory-judge.md` | Automatic multi-source telemetry sync, retrieval event capture, deterministic + LLM-judge memory-help scoring, missed-opportunity detection, owner feedback, retention and impact reports. |
@@ -43,10 +43,10 @@ OpenCode session (TUI/Desktop/CLI)
 
 ## Install layout
 
-- Managed app: `<dataDir>/app` (package files + production `node_modules`).
+- Managed app: `<dataDir>/app` (package files including `skills/` and `docs/` + production `node_modules`; refreshed on upgrade).
 - Stack files: `<dataDir>/docker-compose.yml`, `<dataDir>/pg-image/`, `<dataDir>/scripts/`.
 - Runtime state: `<dataDir>/.env`, `<dataDir>/backups/`, `<dataDir>/setup-manifest.json`.
-- OpenCode wiring: `<opencodeDir>/brain.json`, `<opencodeDir>/opencode.json`, `<opencodeDir>/AGENTS.md`, `<opencodeDir>/agents/`.
+- OpenCode wiring: `<opencodeDir>/brain.json`, `<opencodeDir>/opencode.json`, `<opencodeDir>/AGENTS.md` (managed block refreshed on upgrade), `<opencodeDir>/agents/` (hidden templates refreshed on upgrade).
 
 ## Design constraints
 

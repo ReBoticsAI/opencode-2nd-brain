@@ -4,12 +4,13 @@
 
 | Path | Purpose |
 |---|---|
-| `<opencodeDir>/brain.json` | Primary Second Brain config (mode 0600). Contains `databaseUrl`, `embeddings`, `decisions`, `council`, `dreams`, and `ontology` settings. |
+| `<opencodeDir>/brain.json` | Primary Second Brain config (mode 0600). Contains `databaseUrl`, `embeddings`, `decisions`, `council`, `dreams`, `ontology`, and `telemetry` settings. |
+| `<dataDir>/app/` | Managed package copy (`dist/`, `gui/`, `deploy/`, `skills/`, `docs/`, CLI bin, README, LICENSE); replaced on `brain upgrade`. |
 | `<dataDir>/.env` | Docker Compose database credentials (`POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_PASSWORD`, `SECOND_BRAIN_PG_PORT`, project name). Mode 0600. |
 | `<dataDir>/docker-compose.yml` | Portable PostgreSQL 18 + pgvector + pgGraph stack copied by setup. |
 | `<dataDir>/setup-manifest.json` | Installed paths, plugin/skills paths, models, and managed agent list. |
 | `<opencodeDir>/opencode.json` | OpenCode config where setup adds `plugins` entries and the `skills` path. |
-| `<opencodeDir>/AGENTS.md` | Global instructions; setup merges the managed block between `<!-- second-brain:global:v1 -->` and `<!-- /second-brain:global:v1 -->`. |
+| `<opencodeDir>/AGENTS.md` | Global instructions; setup/upgrade merges and refreshes the managed block between `<!-- second-brain:global:v1 -->` and `<!-- /second-brain:global:v1 -->` from `deploy/AGENTS.global.md`. |
 | `<opencodeDir>/agents/` | Hidden agent templates: `dreamer.md`, `ontology-builder.md`, `memory-judge.md`, `council-*.md`. |
 
 Environment variables that override file settings (see `src/core/config.ts` for the full list):
@@ -54,7 +55,7 @@ The embedding vector dimension is fixed at **1024** in the database schema. Ever
 
 ## Telemetry, judge and insights
 
-`brain.json` includes a `telemetry` block (setup/upgrade fills defaults; older configs resolve defaults automatically):
+`brain.json` includes a `telemetry` block (setup/upgrade fills missing defaults while preserving existing telemetry/judge/missed-opportunity values; older configs resolve defaults automatically):
 
 ```json
 {
@@ -92,6 +93,8 @@ The embedding vector dimension is fixed at **1024** in the database schema. Ever
 - **Missed opportunities**: only sessions started after schema v16 instrumentation are evaluated (pre-upgrade sessions are never retroactively flagged), and only sessions with zero retrievals are considered. The first user prompt is matched against the session agent's readable memories using lexical/trigram rules plus semantic vector search when `missedOpportunity.semantic=true` (default; one embedding query per no-retrieval session, recorded in `model_calls` feature `insight_missed_opportunity`; requires active embedding state matching `memory_chunks`). `minSimilarity` defaults to 0.58 (clamp 0.3-0.95). Semantic failures fall back to lexical matches; disable with `brain telemetry config --missed-semantic false`.
 - **Owner feedback**: `brain telemetry feedback <sessionId> helped|not_helped [--turn id] [--note text]` or the GUI Analytics panel buttons; used for calibration and agreement metrics.
 - **Score**: Memory Help Score = `round(100 * (0.60*helpRate + 0.25*retrievalSuccessRate + 0.15*adoptionRate))`, using judge verdict when available and deterministic otherwise; sample-size warnings below 3 sessions/turns. Use `brain telemetry impact` / GUI Analytics to inspect; use `brain eval-lift` for causal A/B validation.
+
+Setup/upgrade also refreshes installed skills and docs under `<dataDir>/app/skills` and `<dataDir>/app/docs`, replaces hidden agent templates, and rewrites the managed `AGENTS.md` block so installs receive the latest observability and feedback guidance.
 
 ## Embeddings providers
 

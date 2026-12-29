@@ -161,3 +161,6 @@ Lexical/trigram + semantic matching is a suggestion, not proof; review `brain te
 ### Retention: where did my insight rows go?
 
 Only when you explicitly set `telemetry.retentionDays > 0` do old observability rows prune (retrieval events, scores, feedback, sync runs). Default is `0` = keep forever. Memory items/pages/sources/ontology/Council data are never pruned by this setting.
+### Installed skills, docs, or AGENTS.md look stale after upgrade
+
+`brain upgrade` replaces managed app files under `<dataDir>/app` (including `skills/`, `docs/`, and `deploy/` templates), refreshes hidden agent templates such as `memory-judge.md`, and rewrites the fenced Second Brain block in `<opencodeDir>/AGENTS.md` from the latest `deploy/AGENTS.global.md` (content outside the markers is preserved). If you maintain an unmanaged/manual install (for example a source checkout referenced directly as a plugin), update that checkout and refresh its skills, docs, and AGENTS.md yourself, then restart or reload OpenCode.

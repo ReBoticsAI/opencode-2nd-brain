@@ -1,6 +1,6 @@
 {
   "name": "opencode-2nd-brain",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Persistent, scoped memory for OpenCode with pgGraph, governed ontology, Dreams, and an autonomous review Council.",
   "license": "MIT",
   "type": "module",
@@ -9,7 +9,7 @@
     "./rpc": "./dist/rpc.js"
   },
   "bin": {
-    "brain": "./bin/brain.mjs"
+    "brain": "bin/brain.mjs"
   },
   "files": [
     "dist",
@@ -65,7 +65,7 @@
   "homepage": "https://github.com/ReBoticsAI/opencode-2nd-brain#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ReBoticsAI/opencode-2nd-brain.git"
+    "url": "git+https://github.com/ReBoticsAI/opencode-2nd-brain.git"
   },
   "bugs": {
     "url": "https://github.com/ReBoticsAI/opencode-2nd-brain/issues"

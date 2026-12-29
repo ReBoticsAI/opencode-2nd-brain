@@ -158,6 +158,21 @@ test("opencode config/AGENTS.md merge and remove are idempotent", () => {
   assert.equal(removeAgentsBlock(stripped), stripped);
 });
 
+test("shipped observability guidance stays in AGENTS template, skill and env example", () => {
+  const template = readFileSync(join(process.cwd(), "deploy", "AGENTS.global.md"), "utf8");
+  assert.match(template, /Memory observability/);
+  assert.match(template, /memory-judge/);
+  assert.match(template, /brain telemetry impact/);
+  const skill = readFileSync(join(process.cwd(), "skills", "second-brain", "SKILL.md"), "utf8");
+  assert.match(skill, /Observability and feedback/);
+  assert.match(skill, /brain telemetry feedback/);
+  const envExample = readFileSync(join(process.cwd(), "deploy", ".env.example"), "utf8");
+  assert.match(envExample, /BRAIN_TELEMETRY_RETENTION_DAYS/);
+  assert.match(envExample, /BRAIN_INSIGHT_JUDGE_ENABLED/);
+  const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { version: string };
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
+});
+
 test("parseModelList handles ANSI output and variants", () => {
   const models = parseModelList(
     [
