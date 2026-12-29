@@ -8529,15 +8529,19 @@ export default plugin.defineWindow((ctx: any) => {
   function renderMemoryImpactCard(view: any, ie: any): any {
     const data = ie && ie.data ? ie.data : null;
     const kids: any[] = [];
-    const scoreLabel = data && data.score !== null && data.score !== undefined ? `${data.score}/100` : "n/a";
     const headBadges: any[] = [badgeEl("heuristic", "subtle")];
     if (data && data.telemetry) {
       headBadges.push(badgeEl(data.telemetry.autoSync ? "auto-sync on" : "auto-sync off", data.telemetry.autoSync ? "accent" : "neutral"));
       if (data.telemetry.judge && data.telemetry.judge.enabled) headBadges.push(badgeEl("judge " + String(data.telemetry.judge.model || "").replace(/^.*\//, ""), "subtle"));
     }
-    kids.push(sectionHeader("Memory Impact", headBadges));
+    kids.push(
+      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui.text("Memory Impact", { size: 13, weight: "semibold", color: "text-strong" }),
+        ...headBadges,
+      ])
+    );
     if (ie && ie.error && !data) {
-      kids.push(ui.text(`telemetry.impact failed (${ie.error})`, { size: 11, color: "status-danger-strong" }));
+      kids.push(ui.text(`telemetry.impact failed (${ie.error})`, { size: 11, color: "status-danger-strong", w: "full", maxLines: 2 }));
       return card(kids);
     }
     if (!data) {
@@ -8553,103 +8557,240 @@ export default plugin.defineWindow((ctx: any) => {
     const fb = isObj(data.feedback) ? data.feedback : {};
     const tc = isObj(data.telemetry) ? data.telemetry : {};
     const pctText = (v: any) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? "n/a" : Math.round(Number(v) * 100) + "%");
+    const outcomeLabels: any = {
+      helped: "Helped",
+      retrieved_unused: "Retrieved but unused",
+      misled: "Misled",
+      no_hits: "No relevant hits",
+      error: "Retrieval error",
+      missed_opportunity: "Missed opportunity",
+      no_retrieval: "No retrieval",
+    };
+    const outcomeTone = (o: any) =>
+      o === "helped" ? "success" : o === "misled" || o === "error" ? "danger" : o === "missed_opportunity" || o === "retrieved_unused" ? "warning" : "subtle";
+    const outcomeLabel = (o: any) => outcomeLabels[String(o || "")] || String(o || "unknown").replace(/_/g, " ");
+    const scored = data.score !== null && data.score !== undefined;
+    const detLabel = data.deterministicScore === null || data.deterministicScore === undefined ? "n/a" : `${data.deterministicScore}/100`;
+    const minSample = Number(data.filters && data.filters.minSample) || 3;
+    const tile = (label: string, value: string, hint: string) =>
+      ui.col({ grow: 1, minW: 150, pad: 10, gap: 2, fill: "bg-weak", radius: 6 }, [
+        ui.text(label, { size: 10, weight: "medium", color: "text-weaker", noWrap: true, truncate: true }),
+        ui.text(value, { size: 18, weight: "semibold", color: "text-strong", noWrap: true }),
+        ui.text(hint, { size: 10, color: "text-weaker", w: "full", maxLines: 2 }),
+      ]);
+
     kids.push(
-      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
-        badgeEl(`Memory Help Score: ${scoreLabel}`, data.score === null || data.score === undefined ? "subtle" : "accent"),
-        badgeEl(`deterministic: ${data.deterministicScore === null || data.deterministicScore === undefined ? "n/a" : data.deterministicScore + "/100"}`, "subtle"),
-        badgeEl(`judge coverage ${pctText(j.coverage)} (${fmtNum(Number(j.judged || 0))}/${fmtNum(Number(j.eligible || 0))})`, "neutral"),
-        badgeEl(`judge help ${pctText(j.helpRate)}`, "neutral"),
-        badgeEl(`agreement ${pctText(j.agreement)}`, "neutral"),
-        Number(j.misledCount || 0) > 0 ? badgeEl(`${fmtNum(Number(j.misledCount))} misled`, "danger") : null,
-        Number(miss.sessions || 0) > 0 ? badgeEl(`${fmtNum(Number(miss.sessions))} missed opportunities`, "warning") : null,
-        Number(fb.total || 0) > 0 ? badgeEl(`feedback ${fmtNum(Number(fb.helped || 0))} helped / ${fmtNum(Number(fb.notHelped || 0))} not`, "subtle") : null,
-      ].filter(Boolean))
+      ui.row({ w: "full", gap: 8, align: "stretch", wrap: true }, [
+        tile(
+          "Memory Help Score",
+          scored ? `${data.score}/100` : "n/a",
+          scored ? `Heuristic score · deterministic ${detLabel}` : `Needs at least ${fmtNum(minSample)} sessions and retrieved turns`
+        ),
+        tile(
+          "Adoption",
+          pctText(comp.adoptionRate),
+          `${fmtNum(Number(comp.sessionsWithRetrieval || 0))} of ${fmtNum(Number(comp.activeSessions || 0))} sessions used memory`
+        ),
+        tile(
+          "Retrieval success",
+          pctText(comp.retrievalSuccessRate),
+          `${fmtNum(Number(comp.hitEvents || 0))} of ${fmtNum(Number(comp.retrievalEvents || 0))} retrieval events returned hits`
+        ),
+        tile(
+          "Help rate",
+          pctText(comp.helpRate),
+          `${fmtNum(Number(comp.helpTurns || 0))} of ${fmtNum(Number(comp.turnsWithHits || 0))} retrieved turns helped · judge-aware`
+        ),
+      ])
     );
     if (data.sampleWarning) {
-      kids.push(ui.text(String(data.sampleWarning), { size: 11, color: "status-warning" }));
+      kids.push(
+        ui.row({ w: "full", gap: 6, align: "center", pad: 8, fill: "status-warning-bg", radius: 6 }, [
+          ui.icon("warning", { size: 12, color: "status-warning" }),
+          ui.text(String(data.sampleWarning), { size: 11, color: "text-weak", grow: 1, minW: 0, w: "full", maxLines: 3 }),
+        ])
+      );
+    }
+
+    const judgeEnabled = !!(tc.judge && tc.judge.enabled);
+    const judgeBadges: any[] = [badgeEl(judgeEnabled ? "Judge on" : "Judge off", judgeEnabled ? "neutral" : "subtle")];
+    if (judgeEnabled) {
+      const modelName = String(tc.judge.model || "").replace(/^.*\//, "");
+      judgeBadges.push(
+        badgeEl(`${modelName} · ${String(tc.judge.mode || "all")}`, "subtle"),
+        badgeEl(`coverage ${pctText(j.coverage)} (${fmtNum(Number(j.judged || 0))}/${fmtNum(Number(j.eligible || 0))})`, "subtle"),
+        badgeEl(`helped ${pctText(j.helpRate)}`, "subtle"),
+        badgeEl(`agreement ${pctText(j.agreement)}`, "subtle"),
+        Number(j.pending || 0) > 0 ? badgeEl(`${fmtNum(Number(j.pending))} pending`, "warning") : null,
+        Number(j.error || 0) > 0 ? badgeEl(`${fmtNum(Number(j.error))} errors`, "danger") : null,
+        Number(j.skipped || 0) > 0 ? badgeEl(`${fmtNum(Number(j.skipped))} skipped`, "subtle") : null,
+        Number(j.misledCount || 0) > 0 ? badgeEl(`${fmtNum(Number(j.misledCount))} misled`, "danger") : null
+      );
     }
     kids.push(
-      ui.text(
-        `Adoption ${pctText(comp.adoptionRate)} (${fmtNum(Number(comp.sessionsWithRetrieval || 0))}/${fmtNum(Number(comp.activeSessions || 0))} sessions) · Retrieval success ${pctText(comp.retrievalSuccessRate)} (${fmtNum(Number(comp.hitEvents || 0))}/${fmtNum(Number(comp.retrievalEvents || 0))} events) · Help rate ${pctText(comp.helpRate)} (${fmtNum(Number(comp.helpTurns || 0))}/${fmtNum(Number(comp.turnsWithHits || 0))} turns)`,
-        { size: 12, color: "text-base" }
-      )
+      ui.col({ w: "full", pad: 8, gap: 4, fill: "bg-weak", radius: 6 }, [
+        ui.row({ w: "full", gap: 6, align: "center", wrap: true }, judgeBadges.filter(Boolean)),
+        ui.text(
+          judgeEnabled
+            ? `Automatic judge verdicts apply to scored turns with at least one memory hit. Runs asynchronously with bounded, redacted excerpts; failures fall back to deterministic signals. Auto-sync ${tc.autoSync ? "on" : "off"} every ${Math.round(Number(tc.syncIntervalMs || 0) / 60000)}m · retention ${Number(tc.retentionDays || 0) === 0 ? "forever" : Number(tc.retentionDays) + " days"}.`
+            : "The LLM judge is disabled; Memory Help uses deterministic signals only.",
+          { size: 10, color: "text-weaker", w: "full", maxLines: 3 }
+        ),
+      ])
     );
+
     kids.push(
-      ui.text(
-        `Judge: ${tc.judge && tc.judge.enabled ? `${String(tc.judge.model)} (${String(tc.judge.mode)})` : "disabled"}; judged ${fmtNum(Number(j.judged || 0))}, pending ${fmtNum(Number(j.pending || 0))}, errors ${fmtNum(Number(j.error || 0))}, skipped ${fmtNum(Number(j.skipped || 0))}. Auto-sync ${tc.autoSync ? "on" : "off"} every ${Math.round(Number(tc.syncIntervalMs || 0) / 60000)}m; retention ${Number(tc.retentionDays || 0) === 0 ? "forever" : Number(tc.retentionDays) + " days"}.`,
-        { size: 11, color: "text-weak" }
-      )
+      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui.text("Outcomes", { size: 11, weight: "semibold", color: "text-weak" }),
+        ...[
+          ["helped", "Helped", "success"],
+          ["retrieved_unused", "Unused", "warning"],
+          ["misled", "Misled", "danger"],
+          ["no_hits", "No hits", "subtle"],
+          ["error", "Errors", "danger"],
+          ["missed_opportunity", "Missed", "warning"],
+          ["no_retrieval", "No retrieval", "subtle"],
+        ].map(([key, label, tone]) => {
+          const count = Number(out[key] || 0);
+          return badgeEl(`${label} ${fmtNum(count)}`, count > 0 ? tone : "subtle");
+        }),
+        Number(fb.total || 0) > 0 ? badgeEl(`Owner feedback: ${fmtNum(Number(fb.helped || 0))} helped / ${fmtNum(Number(fb.notHelped || 0))} not`, "subtle") : null,
+        Number(miss.sessions || 0) > 0 ? badgeEl(`${fmtNum(Number(miss.sessions))} missed sessions`, "warning") : null,
+      ].filter(Boolean))
     );
-    kids.push(
-      ui.text(
-        `Outcomes: helped=${fmtNum(Number(out.helped || 0))} unused=${fmtNum(Number(out.retrieved_unused || 0))} misled=${fmtNum(Number(out.misled || 0))} no_hits=${fmtNum(Number(out.no_hits || 0))} error=${fmtNum(Number(out.error || 0))} missed=${fmtNum(Number(out.missed_opportunity || 0))} no_retrieval=${fmtNum(Number(out.no_retrieval || 0))}`,
-        { size: 11, color: "text-weak", selectable: true }
-      )
-    );
+
     const zero = Array.isArray(data.zeroHitQueries) ? data.zeroHitQueries : [];
-    if (zero.length) {
-      kids.push(ui.text("Zero-hit queries: " + zero.slice(0, 6).map((q: any) => `"${String(q.query).slice(0, 60)}" (${q.count})`).join("; "), { size: 11, color: "text-weak", maxLines: 3 }));
-    }
     const unused = Array.isArray(data.unusedRefs) ? data.unusedRefs : [];
-    if (unused.length) {
-      kids.push(ui.text("Most returned but unused: " + unused.slice(0, 6).map((r: any) => `${String(r.title).slice(0, 50)} (${r.count})`).join("; "), { size: 11, color: "text-weak", maxLines: 3 }));
+    if (zero.length) {
+      kids.push(
+        ui.col({ w: "full", gap: 3 }, [
+          ui.text("Zero-hit queries", { size: 11, weight: "semibold", color: "text-weak" }),
+          ...zero.slice(0, 3).map((q: any) =>
+            ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+              ui.text(`"${String(q.query).slice(0, 90)}"`, { size: 11, color: "text-weak", grow: 1, minW: 0, maxLines: 1 }),
+              badgeEl(`×${fmtNum(Number(q.count || 0))}`, "subtle"),
+            ])
+          ),
+          zero.length > 3 ? ui.text(`Showing 3 of ${zero.length} zero-hit queries.`, { size: 10, color: "text-weaker", w: "full" }) : null,
+        ].filter(Boolean))
+      );
     }
+    if (unused.length) {
+      kids.push(
+        ui.col({ w: "full", gap: 3 }, [
+          ui.text("Most returned but unused", { size: 11, weight: "semibold", color: "text-weak" }),
+          ...unused.slice(0, 3).map((r: any) =>
+            ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+              badgeEl(String(r.kind || "item"), "subtle"),
+              ui.text(String(r.title || r.id), { size: 11, color: "text-weak", grow: 1, minW: 0, maxLines: 1 }),
+              badgeEl(`×${fmtNum(Number(r.count || 0))}`, "neutral"),
+            ])
+          ),
+          unused.length > 3 ? ui.text(`Showing 3 of ${unused.length} unused refs.`, { size: 10, color: "text-weaker", w: "full" }) : null,
+        ].filter(Boolean))
+      );
+    }
+
     const agents = Array.isArray(data.byAgent) ? data.byAgent : [];
     if (agents.length) {
-      kids.push(ui.text("By agent:", { size: 11, weight: "semibold", color: "text-weak", pt: 2 }));
-      for (const a of agents.slice(0, 10)) {
-        const ac = isObj(a.components) ? a.components : {};
-        kids.push(
-          ui.text(
-            `${String(a.agent || "(unknown)").padEnd(14)} score=${a.score ?? "n/a"} help=${pctText(ac.helpRate)} success=${pctText(ac.retrievalSuccessRate)} adoption=${pctText(ac.adoptionRate)} missed=${fmtNum(Number((a.missedOpportunity || {}).sessions || 0))}`,
-            { size: 11, color: "text-weak", mono: true, truncate: true, selectable: true }
-          )
-        );
-      }
+      kids.push(
+        ui.col({ w: "full", gap: 4 }, [
+          ui.text("By agent", { size: 11, weight: "semibold", color: "text-weak" }),
+          ...agents.slice(0, 5).map((a: any) => {
+            const ac = isObj(a.components) ? a.components : {};
+            const missedSessions = Number((a.missedOpportunity || {}).sessions || 0);
+            return ui.row({ w: "full", gap: 6, align: "center", wrap: true, pad: 6, fill: "bg-weak", radius: 5 }, [
+              ui.text(String(a.agent || "(unknown)"), { size: 11, weight: "semibold", color: "text-strong", minW: 64 }),
+              badgeEl(`score ${a.score === null || a.score === undefined ? "n/a" : a.score}`, a.score === null || a.score === undefined ? "subtle" : "neutral"),
+              badgeEl(`help ${pctText(ac.helpRate)}`, "subtle"),
+              badgeEl(`success ${pctText(ac.retrievalSuccessRate)}`, "subtle"),
+              badgeEl(`adoption ${pctText(ac.adoptionRate)}`, "subtle"),
+              missedSessions > 0 ? badgeEl(`missed ${fmtNum(missedSessions)}`, "warning") : null,
+            ].filter(Boolean));
+          }),
+        ])
+      );
     }
+
+    const judgeLine = (sc: any): { text: string; danger: boolean } | null => {
+      const status = String(sc.judgeStatus || "none");
+      if (status === "ok" && sc.judgeUsage) {
+        const usage = String(sc.judgeUsage);
+        const helpful = sc.judgeHelpfulness !== null && sc.judgeHelpfulness !== undefined && Number.isFinite(Number(sc.judgeHelpfulness))
+          ? `${Math.round(Number(sc.judgeHelpfulness) * 100)}% helpful` : "";
+        const confidence = sc.judgeConfidence ? `${String(sc.judgeConfidence)} confidence` : "";
+        const detail = [helpful, confidence].filter(Boolean).join(", ");
+        const verb = usage === "used" ? "memory was used"
+          : usage === "partial" ? "memory was partially used"
+          : usage === "ignored" ? "memory was ignored"
+          : usage === "misled" ? "memory misled the answer"
+          : "verdict inconclusive";
+        const counted = sc.outcome === "helped" ? "counted as helped" : sc.outcome === "retrieved_unused" ? "not counted as helped" : sc.outcome === "misled" ? "marked misled" : "";
+        return {
+          text: `Judge verdict: ${usage} — ${verb}${detail ? ` (${detail})` : ""}${counted ? ` · ${counted}` : ""}`,
+          danger: usage === "misled",
+        };
+      }
+      if (status === "pending") return { text: "Judge verdict: queued — pending evaluation", danger: false };
+      if (status === "error") return { text: "Judge verdict: unavailable — deterministic signals used", danger: true };
+      if (status === "skipped") return { text: "Judge verdict: skipped — deterministic signals used", danger: false };
+      if (status === "none") {
+        return Number(sc.hitEventCount || 0) > 0
+          ? { text: "Judge verdict: not run (judge disabled or ineligible)", danger: false }
+          : { text: "Judge verdict: not applicable (no retrieval hit to judge)", danger: false };
+      }
+      return null;
+    };
+
     const recent = Array.isArray(data.recentSessions) ? data.recentSessions : [];
-    if (recent.length) {
-      kids.push(ui.text("Recent scored turns:", { size: 11, weight: "semibold", color: "text-weak", pt: 2 }));
-      for (const sc of recent.slice(0, 12)) {
-        const outcomeTone =
-          sc.outcome === "helped" ? "success" : sc.outcome === "misled" || sc.outcome === "error" ? "danger" : sc.outcome === "missed_opportunity" || sc.outcome === "retrieved_unused" ? "warning" : "subtle";
-        const already = sc.feedback && sc.feedback.verdict ? String(sc.feedback.verdict) : "";
-        kids.push(
-          ui.col({ w: "full", pad: 7, gap: 3, fill: "bg-weak", radius: 6 }, [
-            ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
-              badgeEl(String(sc.outcome || "unknown").replace(/_/g, " "), outcomeTone),
-              sc.agent ? badgeEl(String(sc.agent), "subtle") : null,
-              ui.text(idShort(String(sc.sessionId || "")) + (sc.turnId ? ` / ${idShort(String(sc.turnId))}` : ""), { size: 11, color: "text-weaker", mono: true }),
-              ui.text(`score ${Number(sc.score || 0).toFixed(2)} · heuristic ${String(sc.heuristicOutcome || "")}`, { size: 10, color: "text-weaker", noWrap: true }),
-              sc.judgeStatus && sc.judgeStatus !== "none" ? badgeEl(`judge ${sc.judgeStatus}${sc.judgeUsage ? ":" + sc.judgeUsage : ""}`, sc.judgeStatus === "error" ? "danger" : "neutral") : null,
-              ui.spacer(),
-              ui.button({
-                text: "Helped",
-                size: "small",
-                variant: already === "helped" ? "primary" : "outline",
-                disabled: !!busyAction,
-                onPress: view.Handler(() => sendInsightFeedback(String(sc.sessionId || ""), "helped", sc.turnId || null)),
-              }),
-              ui.button({
-                text: "Didn't help",
-                size: "small",
-                variant: already === "not_helped" ? "primary" : "outline",
-                disabled: !!busyAction,
-                onPress: view.Handler(() => sendInsightFeedback(String(sc.sessionId || ""), "not_helped", sc.turnId || null)),
-              }),
-            ].filter(Boolean)),
-            sc.judgeReason ? ui.text("Judge: " + String(sc.judgeReason), { size: 11, color: "text-weak", maxLines: 2 }) : null,
-            sc.outcome === "missed_opportunity" && sc.signals && sc.signals.promptExcerpt
-              ? ui.text(`Missed prompt: "${String(sc.signals.promptExcerpt).slice(0, 120)}"`, { size: 11, color: "text-weak", maxLines: 2 })
-              : null,
-          ].filter(Boolean))
-        );
-      }
-      if (recent.length > 12) kids.push(ui.text(`Showing 12 of ${recent.length} recent scored turns.`, { size: 10, color: "text-weaker" }));
-    }
+    kids.push(
+      ui.col({ w: "full", gap: 5, pt: 2 }, [
+        ui.text("Recent scored turns", { size: 11, weight: "semibold", color: "text-weak" }),
+        ...(recent.length
+          ? recent.slice(0, 8).map((sc: any) => {
+              const already = sc.feedback && sc.feedback.verdict ? String(sc.feedback.verdict) : "";
+              const jl = judgeLine(sc);
+              const deterministicNote =
+                sc.judgeStatus === "ok" && sc.heuristicOutcome && sc.heuristicOutcome !== sc.outcome
+                  ? `Deterministic signals alone suggested: ${outcomeLabel(sc.heuristicOutcome)}`
+                  : "";
+              const promptExcerpt = sc.outcome === "missed_opportunity" && sc.signals && sc.signals.promptExcerpt
+                ? String(sc.signals.promptExcerpt).slice(0, 160)
+                : "";
+              return ui.col({ w: "full", pad: 8, gap: 4, fill: "bg-weak", radius: 6 }, [
+                ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+                  badgeEl(outcomeLabel(sc.outcome), outcomeTone(sc.outcome)),
+                  sc.agent ? badgeEl(String(sc.agent), "subtle") : null,
+                  ui.text(idShort(String(sc.sessionId || "")) + (sc.turnId ? ` / ${idShort(String(sc.turnId))}` : ""), { size: 10, color: "text-weaker", mono: true }),
+                  badgeEl(`score ${Number(sc.score || 0).toFixed(2)}`, "neutral"),
+                  ui.spacer(),
+                  ui.button({
+                    text: "Helped",
+                    size: "small",
+                    variant: already === "helped" ? "primary" : "outline",
+                    disabled: !!busyAction,
+                    onPress: view.Handler(() => sendInsightFeedback(String(sc.sessionId || ""), "helped", sc.turnId || null)),
+                  }),
+                  ui.button({
+                    text: "Didn't help",
+                    size: "small",
+                    variant: already === "not_helped" ? "primary" : "outline",
+                    disabled: !!busyAction,
+                    onPress: view.Handler(() => sendInsightFeedback(String(sc.sessionId || ""), "not_helped", sc.turnId || null)),
+                  }),
+                ].filter(Boolean)),
+                jl ? ui.text(jl.text, { size: 11, color: jl.danger ? "status-danger-strong" : "text-weak", w: "full", maxLines: 2 }) : null,
+                sc.judgeReason ? ui.text(`Judge reason: ${String(sc.judgeReason)}`, { size: 11, color: "text-weaker", w: "full", maxLines: 3 }) : null,
+                deterministicNote ? ui.text(deterministicNote, { size: 10, color: "text-weaker", w: "full", maxLines: 1 }) : null,
+                promptExcerpt ? ui.text(`Missed prompt: "${promptExcerpt}"`, { size: 11, color: "text-weak", w: "full", maxLines: 2 }) : null,
+              ].filter(Boolean));
+            })
+          : [ui.text("No memory-help scores yet. Use memory tools in a session, then let the session go idle or run Sync now.", { size: 11, color: "text-weaker", w: "full", maxLines: 2 })]),
+        recent.length > 8 ? ui.text(`Showing 8 of ${recent.length} recent scored turns.`, { size: 10, color: "text-weaker", w: "full" }) : null,
+      ].filter(Boolean))
+    );
     return card(kids);
   }
-
   function renderTelFilters(view: any, s: any, imp?: any): any {
     const projects: string[] = s && s.filters ? s.filters.projects : [];
     const agents: string[] = s && s.filters ? s.filters.agents : [];
@@ -11731,7 +11872,7 @@ export default plugin.defineWindow((ctx: any) => {
     kids.push(
       ui.text(
         "Stored in the server's brain.json via dreams.config; environment overrides (for example BRAIN_DREAM_MODEL) may still take precedence. Owner review is always required before candidates become searchable.",
-        { size: 11, color: "text-weaker" }
+        { size: 11, color: "text-weaker", w: "full", maxLines: 4 }
       )
     );
 
@@ -11944,7 +12085,7 @@ export default plugin.defineWindow((ctx: any) => {
       kids.push(
         ui.text(
           "Stored in brain.json via models.config. Embeddings can use OpenCode Go, a custom OpenAI-compatible endpoint, or a local compatibility endpoint; decisions use OpenCode Go Jev or local compatibility; dreams remain OpenCode Go only. Re-embedding clears and rebuilds memory chunk and ontology vectors with the active provider.",
-          { size: 11, color: "text-weaker" }
+          { size: 11, color: "text-weaker", w: "full", maxLines: 4 }
         )
       );
     } else if (me.error) {
@@ -12430,7 +12571,7 @@ export default plugin.defineWindow((ctx: any) => {
       kids.push(
         ui.text(
           "Stored in brain.json via council.config. Shadow mode never changes candidate status. Auto mode approves/rejects/revises/certifies memory, handoffs, wiki pages and ontology drafts autonomously; privacy default is off (all scopes/sensitivity eligible unless owner-routing rules or auto policy exclusions route a candidate to the owner). Provider/cost/circuit issues defer and retry automatically. Owner-verified and council-verified are distinct trust tags.",
-          { size: 11, color: "text-weaker" }
+          { size: 11, color: "text-weaker", w: "full", maxLines: 5 }
         )
       );
       const oe = ensure("ontology.schedule.status", () => rpcData("ontology.schedule.status", {}));
