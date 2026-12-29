@@ -9957,7 +9957,17 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
     }
 
     // --- multi-source telemetry sync + unchanged fingerprint skip ---
+    // Legacy v15 rows backfilled as source_id='local' must be adopted by the first real-source sync.
+    await pool.query(
+      `INSERT INTO telemetry_sessions (session_id, root_session_id, agent, started_at, updated_at, source_id)
+       VALUES ('ses_ins_a', 'ses_ins_a', 'legacy', now() - interval '2 days', now() - interval '2 days', 'local')`,
+    );
     const syncedA = await syncTelemetry(pool, { opencodeDbPath: dbA, sourceId: "host-a", trigger: "manual" });
+    const legacyLeft = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM telemetry_sessions WHERE source_id = 'local' AND session_id = 'ses_ins_a'");
+    assert.equal(legacyLeft.rows[0].count, 0);
+    const adoptedA = await pool.query<{ source_id: string; agent: string }>("SELECT source_id, agent FROM telemetry_sessions WHERE session_id = 'ses_ins_a'");
+    assert.equal(adoptedA.rows[0]?.source_id, "host-a");
+    assert.equal(adoptedA.rows[0]?.agent, "build");
     assert.equal(syncedA.sourceId, "host-a");
     assert.equal(syncedA.changed, true);
     assert.equal(syncedA.sessions, 1);

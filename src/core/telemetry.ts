@@ -597,6 +597,34 @@ function summaryFromSyncRun(row: any, sourceId: string, trigger: TelemetryTrigge
   };
 }
 
+/**
+ * Schema v16 backfilled pre-existing telemetry rows with source_id='local'.
+ * The first sync from a real local OpenCode DB adopts those legacy rows so
+ * source-scoped replacement and session_id primary keys do not collide.
+ */
+async function claimLegacyTelemetryRows(client: Queryable, sourceId: string): Promise<void> {
+  if (sourceId === "local") return;
+  const legacy = await client.query<{ has_legacy: boolean }>(
+    `SELECT (
+       EXISTS (SELECT 1 FROM telemetry_sessions WHERE source_id = 'local')
+       OR EXISTS (SELECT 1 FROM telemetry_usage WHERE source_id = 'local')
+       OR EXISTS (SELECT 1 FROM telemetry_tools WHERE source_id = 'local')
+       OR EXISTS (SELECT 1 FROM telemetry_sync_runs WHERE source_id = 'local')
+       OR EXISTS (SELECT 1 FROM telemetry_sources WHERE source_id = 'local')
+     ) AS has_legacy`,
+  );
+  if (!legacy.rows[0]?.has_legacy) return;
+  await client.query(
+    "UPDATE telemetry_sources SET source_id = $1 WHERE source_id = 'local' AND NOT EXISTS (SELECT 1 FROM telemetry_sources WHERE source_id = $1)",
+    [sourceId],
+  );
+  await client.query("DELETE FROM telemetry_sources WHERE source_id = 'local'");
+  await client.query("UPDATE telemetry_sync_runs SET source_id = $1 WHERE source_id = 'local'", [sourceId]);
+  await client.query("UPDATE telemetry_tools SET source_id = $1 WHERE source_id = 'local'", [sourceId]);
+  await client.query("UPDATE telemetry_usage SET source_id = $1 WHERE source_id = 'local'", [sourceId]);
+  await client.query("UPDATE telemetry_sessions SET source_id = $1 WHERE source_id = 'local'", [sourceId]);
+}
+
 export async function syncTelemetry(
   pool: Pool,
   options: {
@@ -651,6 +679,7 @@ export async function syncTelemetry(
   try {
     const summary = await withTransaction(pool, async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtext('brain_telemetry_sync'))");
+      await claimLegacyTelemetryRows(client, sourceId);
       await client.query("DELETE FROM telemetry_tools WHERE source_id = $1", [sourceId]);
       await client.query("DELETE FROM telemetry_usage WHERE source_id = $1", [sourceId]);
       await client.query("DELETE FROM telemetry_sessions WHERE source_id = $1", [sourceId]);
