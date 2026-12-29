@@ -97,6 +97,10 @@ docker compose -f "<dataDir>/docker-compose.yml" --env-file "<dataDir>/.env" exe
   psql -U brain -d brain -v ON_ERROR_STOP=1 < deploy/scripts/pggraph-setup.sql
 ```
 
+### Hourly graph maintenance fails with pgGraph diagnostic `PG007`
+
+`PG007` means `graph.run_scheduled_maintenance()` hit `graph.maintenance_memory_mb` (default 256 MB) while ingesting a backlog of `graph._sync_log` rows. `deploy/scripts/graph-maintenance.sh` raises the session limit to 512 MB with `PGOPTIONS`. If the backlog is large or stuck (for example after a long failure loop), run `brain migrate` (schema 18 fixes ontology projection refresh churn) or `brain graph rebuild` to rebuild the projection and advance the sync watermark.
+
 ### Database connection refused
 
 Check the container is running and the port from `.env` matches `brain.json` (`SECOND_BRAIN_PG_PORT`, default 5546). `brain setup --pg-port` updates both. If you changed `.env` manually, update `databaseUrl` in `brain.json` or rerun `brain upgrade`.

@@ -17,6 +17,7 @@ import { runOpencodePrompt } from "./eval.ts";
 import { recordModelCall } from "./model-calls.ts";
 import { openOpenCodeReadOnly, parseJsonObject, resolveOpenCodeDbPath } from "./opencode.ts";
 import { loadAccess, readFilterArrays } from "./policy.ts";
+import { resolveLocalSourceId } from "./source-id.ts";
 import { redactSecrets } from "./text.ts";
 
 export interface RetrievalRef {
@@ -790,10 +791,10 @@ export async function scoreSessionMemoryHelp(
   options: ScoreSessionOptions = {},
 ): Promise<{ sessionId: string; turns: number; pendingJudge: number; skippedInternal: boolean }> {
   const telemetry = telemetryConfigFor(options);
-  const sourceId = options.sourceId || "local";
+  const sourceId = options.sourceId?.trim() || resolveLocalSourceId(telemetry.sourceId);
   const eventRes = await pool.query<any>(
-    "SELECT * FROM memory_retrieval_events WHERE session_id = $1 ORDER BY created_at ASC, id ASC",
-    [sessionId],
+    "SELECT * FROM memory_retrieval_events WHERE session_id = $1 AND source_id = $2 ORDER BY created_at ASC, id ASC",
+    [sessionId, sourceId],
   );
   const events = eventRes.rows;
   if (events.length === 0) return { sessionId, turns: 0, pendingJudge: 0, skippedInternal: false };
@@ -1159,6 +1160,7 @@ function findTurnForJudge(transcript: Transcript | null, turnId: string): { ques
 
 export interface JudgeWorkerOptions {
   telemetryConfig?: TelemetryConfig;
+  sourceId?: string;
   runner?: JudgeRunner;
   dbPath?: string;
   limit?: number;
@@ -1170,6 +1172,7 @@ export async function runPendingJudgeJobs(
 ): Promise<{ processed: number; ok: number; errors: number; skipped: number; capReached: boolean }> {
   const telemetry = telemetryConfigFor(options);
   const cfg = telemetry.judge;
+  const sourceId = options.sourceId?.trim() || resolveLocalSourceId(telemetry.sourceId);
   const out = { processed: 0, ok: 0, errors: 0, skipped: 0, capReached: false };
   if (!telemetry.enabled || !cfg.enabled) return out;
   const limit = Math.max(1, Math.min(20, Math.floor(options.limit ?? 3)));
@@ -1194,10 +1197,11 @@ export async function runPendingJudgeJobs(
     const jobs = await client.query<any>(
       `SELECT * FROM memory_help_scores
         WHERE judge_status = 'pending'
+          AND source_id = $2
           AND (judge_next_attempt_at IS NULL OR judge_next_attempt_at <= now())
         ORDER BY scored_at ASC, id ASC
         LIMIT $1`,
-      [limit],
+      [limit, sourceId],
     );
     for (const row of jobs.rows) {
       if (cfg.maxCallsPerDay > 0) {
@@ -1386,6 +1390,7 @@ export async function runPendingJudgeJobs(
 
 export interface MissedSweepOptions {
   dbPath?: string;
+  sourceId?: string;
   days?: number;
   limit?: number;
   telemetryConfig?: TelemetryConfig;
@@ -1404,6 +1409,7 @@ export async function runMissedOpportunitySweep(
   options: MissedSweepOptions = {},
 ): Promise<{ evaluated: number; flagged: number; skipped: number }> {
   const telemetry = telemetryConfigFor(options);
+  const sourceId = options.sourceId?.trim() || resolveLocalSourceId(telemetry.sourceId);
   const out = { evaluated: 0, flagged: 0, skipped: 0 };
   if (!telemetry.enabled) return out;
   const days = Math.max(1, Math.min(365, Math.floor(options.days ?? 14)));
@@ -1417,27 +1423,33 @@ export async function runMissedOpportunitySweep(
   } else {
     minStartedAt = options.minStartedAt;
   }
-  const sweepParams: unknown[] = [days, limit];
-  let cutoffSql = "";
+  const sweepParams: unknown[] = [days];
+  let sweepWhere = `ts.is_subagent = false
+        AND ts.agent <> ''
+        AND ${internalAgentSql("ts")}
+        AND ts.started_at >= now() - ($1::int * interval '1 day')`;
   if (minStartedAt !== null && minStartedAt !== "") {
     sweepParams.push(minStartedAt);
-    cutoffSql = `AND ts.started_at >= $${sweepParams.length}::timestamptz`;
+    sweepWhere += ` AND ts.started_at >= $${sweepParams.length}::timestamptz`;
   }
+  sweepParams.push(sourceId);
+  sweepWhere += ` AND ts.source_id = $${sweepParams.length}`;
+  sweepParams.push(limit);
+  const limitParam = sweepParams.length;
   const sessions = await pool.query<any>(
     `SELECT ts.session_id, ts.agent, ts.source_id, ts.directory, ts.started_at
        FROM telemetry_sessions ts
-      WHERE ts.is_subagent = false
-        AND ts.agent <> ''
-        AND ${internalAgentSql("ts")}
-        AND ts.started_at >= now() - ($1::int * interval '1 day')
-        ${cutoffSql}
-        AND NOT EXISTS (SELECT 1 FROM memory_retrieval_events e WHERE e.session_id = ts.session_id)
+      WHERE ${sweepWhere}
+        AND NOT EXISTS (
+          SELECT 1 FROM memory_retrieval_events e
+           WHERE e.session_id = ts.session_id AND e.source_id = ts.source_id
+        )
         AND NOT EXISTS (
           SELECT 1 FROM memory_help_scores s
-           WHERE s.session_id = ts.session_id AND s.turn_id LIKE 'missed:%'
+           WHERE s.session_id = ts.session_id AND s.source_id = ts.source_id AND s.turn_id LIKE 'missed:%'
         )
       ORDER BY ts.started_at DESC
-      LIMIT $2`,
+      LIMIT $${limitParam}`,
     sweepParams,
   );
   for (const session of sessions.rows) {
@@ -1613,6 +1625,7 @@ export async function runMissedOpportunitySweep(
 
 export interface InsightsMaintenanceOptions {
   telemetryConfig?: TelemetryConfig;
+  sourceId?: string;
   dbPath?: string;
   judgeRunner?: JudgeRunner;
   scoreLimit?: number;
@@ -1640,25 +1653,31 @@ export async function runInsightsMaintenance(
     pruned: {} as Record<string, number>,
   };
   if (!telemetry.enabled) return out;
+  const localSourceId = options.sourceId?.trim() || resolveLocalSourceId(telemetry.sourceId);
   const scoreLimit = Math.max(1, Math.min(200, Math.floor(options.scoreLimit ?? 50)));
   const pendingSessions = await pool.query<any>(
     `SELECT DISTINCT e.session_id, e.source_id
        FROM memory_retrieval_events e
-      WHERE NOT EXISTS (
-              SELECT 1 FROM memory_help_scores s
-               WHERE s.session_id = e.session_id AND s.turn_id NOT LIKE 'missed:%'
-            )
-         OR e.created_at > COALESCE((
-              SELECT max(s.scored_at) FROM memory_help_scores s WHERE s.session_id = e.session_id
-            ), to_timestamp(0))
+      WHERE e.source_id = $2
+        AND (
+          NOT EXISTS (
+            SELECT 1 FROM memory_help_scores s
+             WHERE s.session_id = e.session_id AND s.source_id = e.source_id
+               AND s.turn_id NOT LIKE 'missed:%'
+          )
+          OR e.created_at > COALESCE((
+               SELECT max(s.scored_at) FROM memory_help_scores s
+                WHERE s.session_id = e.session_id AND s.source_id = e.source_id
+             ), to_timestamp(0))
+        )
       ORDER BY e.session_id
       LIMIT $1`,
-    [scoreLimit],
+    [scoreLimit, localSourceId],
   );
   for (const row of pendingSessions.rows) {
     try {
       const res = await scoreSessionMemoryHelp(pool, String(row.session_id), {
-        sourceId: String(row.source_id || "local"),
+        sourceId: String(row.source_id || localSourceId),
         dbPath: options.dbPath,
         telemetryConfig: telemetry,
       });
@@ -1671,6 +1690,7 @@ export async function runInsightsMaintenance(
   try {
     out.missed = await runMissedOpportunitySweep(pool, {
       dbPath: options.dbPath,
+      sourceId: localSourceId,
       limit: options.missedLimit,
       telemetryConfig: telemetry,
       minStartedAt: options.minStartedAt,
@@ -1681,6 +1701,7 @@ export async function runInsightsMaintenance(
   try {
     out.judge = await runPendingJudgeJobs(pool, {
       telemetryConfig: telemetry,
+      sourceId: localSourceId,
       runner: options.judgeRunner,
       dbPath: options.dbPath,
       limit: options.judgeLimit,
@@ -1817,7 +1838,7 @@ export async function getMemoryImpact(pool: Queryable, options: MemoryImpactOpti
   }
   let scoreJoin = "";
   if (project) {
-    scoreJoin = "JOIN telemetry_sessions ts ON ts.session_id = s.session_id";
+    scoreJoin = "JOIN telemetry_sessions ts ON ts.session_id = s.session_id AND ts.source_id = s.source_id";
     scoreParams.push(project);
     scoreWhere += ` AND ts.directory = $${scoreParams.length}`;
   }
@@ -1859,11 +1880,11 @@ export async function getMemoryImpact(pool: Queryable, options: MemoryImpactOpti
   }
   if (agent) {
     fbParams.push(agent);
-    fbWhere += ` AND EXISTS (SELECT 1 FROM memory_help_scores s WHERE s.session_id = f.session_id AND s.agent = $${fbParams.length})`;
+    fbWhere += ` AND EXISTS (SELECT 1 FROM memory_help_scores s WHERE s.session_id = f.session_id AND s.source_id = f.source_id AND s.agent = $${fbParams.length})`;
   }
   if (project) {
     fbParams.push(project);
-    fbWhere += ` AND EXISTS (SELECT 1 FROM telemetry_sessions ts WHERE ts.session_id = f.session_id AND ts.directory = $${fbParams.length})`;
+    fbWhere += ` AND EXISTS (SELECT 1 FROM telemetry_sessions ts WHERE ts.session_id = f.session_id AND ts.source_id = f.source_id AND ts.directory = $${fbParams.length})`;
   }
   const feedbackRows = await pool.query<any>(
     `SELECT f.* FROM memory_insight_feedback f

@@ -810,7 +810,7 @@ export async function setupBrain(options: SetupOptions = {}): Promise<SetupResul
       {
         format: "second-brain-setup-v1",
         installedAt: new Date().toISOString(),
-        appVersion: "0.2.7",
+        appVersion: "0.2.8",
         appDir: paths.appDir,
         opencodeDir: paths.opencodeDir,
         configPath: paths.configPath,

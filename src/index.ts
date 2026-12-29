@@ -65,6 +65,26 @@ let lastHookWarning = 0;
 // defer generation while a source session is mid-turn.
 const activeSessions = new Set<string>();
 
+// OpenCode loads server plugins once per location/workspace in the same process.
+// Keep background schedulers process-global (started once, ref-counted so cleanup
+// only stops them when the last instance goes away) and disabled entirely inside
+// short-lived headless `opencode run` children spawned by the brain itself.
+const BACKGROUND_DISABLED = process.env.BRAIN_DISABLE_BACKGROUND_SCHEDULERS === "1";
+const BACKGROUND_RUNTIME_KEY = "__secondBrainBackgroundRuntime";
+interface BackgroundRuntime {
+  refs: number;
+  telemetryScheduler: ReturnType<typeof startTelemetryScheduler>;
+  stop: () => Promise<void>;
+}
+function getBackgroundRuntime(): BackgroundRuntime | null {
+  const value = (globalThis as Record<string, unknown>)[BACKGROUND_RUNTIME_KEY];
+  return value ? (value as BackgroundRuntime) : null;
+}
+function setBackgroundRuntime(runtime: BackgroundRuntime | null): void {
+  if (runtime) (globalThis as Record<string, unknown>)[BACKGROUND_RUNTIME_KEY] = runtime;
+  else delete (globalThis as Record<string, unknown>)[BACKGROUND_RUNTIME_KEY];
+}
+
 function warnHook(error: unknown): void {
   const now = Date.now();
   if (now - lastHookWarning < 60_000) return;
@@ -948,6 +968,7 @@ export default Plugin.define({
     // durable Postgres queue; the scheduler owns dispatch, catch-up and retries.
     let telemetryScheduler: ReturnType<typeof startTelemetryScheduler> | null = null;
     const idleHook = await ctx.session.hook("experimental.idle", async (event) => {
+      if (BACKGROUND_DISABLED) return;
       try {
         const sessionID = String(event.sessionID ?? "");
         if (sessionID) activeSessions.delete(sessionID);
@@ -1014,16 +1035,37 @@ export default Plugin.define({
       },
     };
 
-    const stopDreamScheduler = startDreamScheduler(getPool());
-    const stopCouncilScheduler = startCouncilScheduler(getPool(), { messenger: councilMessenger });
-    const stopOntologyScheduler = startOntologyScheduler(getPool());
-    telemetryScheduler = startTelemetryScheduler(getPool(), {
-      config: telemetryConfig,
-      sourceId: insightSourceId,
-      onTick: async () => {
-        await runInsightsMaintenance(getPool(), { telemetryConfig });
-      },
-    });
+    let backgroundRuntime: BackgroundRuntime | null = null;
+    if (!BACKGROUND_DISABLED) {
+      let runtime = getBackgroundRuntime();
+      if (!runtime) {
+        const pool = getPool();
+        const stopDreamScheduler = startDreamScheduler(pool);
+        const stopCouncilScheduler = startCouncilScheduler(pool, { messenger: councilMessenger });
+        const stopOntologyScheduler = startOntologyScheduler(pool);
+        const sharedTelemetryScheduler = startTelemetryScheduler(pool, {
+          config: telemetryConfig,
+          sourceId: insightSourceId,
+          onTick: async () => {
+            await runInsightsMaintenance(pool, { telemetryConfig, sourceId: insightSourceId });
+          },
+        });
+        runtime = {
+          refs: 0,
+          telemetryScheduler: sharedTelemetryScheduler,
+          stop: async () => {
+            await sharedTelemetryScheduler.stop().catch(() => undefined);
+            await stopDreamScheduler().catch(() => undefined);
+            await stopCouncilScheduler().catch(() => undefined);
+            await stopOntologyScheduler().catch(() => undefined);
+          },
+        };
+        setBackgroundRuntime(runtime);
+      }
+      runtime.refs += 1;
+      backgroundRuntime = runtime;
+      telemetryScheduler = runtime.telemetryScheduler;
+    }
 
     // Inject a compact, scope-filtered briefing into each model request for granted agents.
     await ctx.session.hook("context", async (event) => {
@@ -1080,10 +1122,14 @@ export default Plugin.define({
     });
 
     return async () => {
-      await telemetryScheduler?.stop().catch(() => undefined);
-      await stopDreamScheduler().catch(() => undefined);
-      await stopCouncilScheduler().catch(() => undefined);
-      await stopOntologyScheduler().catch(() => undefined);
+      if (backgroundRuntime) {
+        backgroundRuntime.refs -= 1;
+        if (backgroundRuntime.refs <= 0) {
+          setBackgroundRuntime(null);
+          await backgroundRuntime.stop();
+        }
+        backgroundRuntime = null;
+      }
       await idleHook.dispose().catch(() => undefined);
       await rpcRegistration.dispose().catch(() => undefined);
       await closePool().catch(() => undefined);

@@ -449,8 +449,8 @@ async function cmdDoctor(): Promise<number> {
     const version = await schemaVersion(pool);
     checks.push({
       name: "schema",
-      ok: version >= 17,
-      detail: version >= 17 ? `version ${version}` : version >= 1 ? `version ${version} (expected 17; run: brain migrate)` : "not initialized (run: brain init)",
+      ok: version >= 19,
+      detail: version >= 19 ? `version ${version}` : version >= 1 ? `version ${version} (expected 19; run: brain migrate)` : "not initialized (run: brain init)",
     });
     const ext = await pool.query<{ extname: string; extversion: string }>(
       "SELECT extname, extversion FROM pg_extension WHERE extname IN ('vector', 'pg_trgm') ORDER BY extname",

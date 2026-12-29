@@ -45,12 +45,14 @@ const EXCLUDED_AGENTS = new Set([
   "council-skeptic-archivist",
   "council-domain-data",
   "council-privacy-scope",
+  "memory-judge",
   "ontology-builder",
 ]);
 const EXCLUDED_AGENT_PREFIXES = ["council-", "ontology-"];
 const EXCLUDED_TITLE_PATTERNS = [
   /^eval-lift\b/i,
   /^session-mine\b/i,
+  /^memory judge\b/i,
   /^dream(?:er)?\b/i,
   /^dream-/i,
   /automation parent/i,

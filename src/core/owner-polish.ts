@@ -27,6 +27,7 @@ import {
   snapshotItemRevision,
 } from "./memory.ts";
 import type { CouncilSessionMessenger } from "./council-revisions.ts";
+import { resolveLocalSourceId, sessionOwnedByOtherSource } from "./source-id.ts";
 import { redactSecrets, sha256, summarizeText } from "./text.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -815,6 +816,8 @@ export async function processOwnerPolishRequests(
   if (!(cfg.council.enabled && cfg.council.mode === "auto" && cfg.council.ownerPolish?.enabled)) {
     return out;
   }
+  const localSourceId = resolveLocalSourceId(cfg.telemetry?.sourceId);
+  const sessionGraceMs = Math.max(Number(cfg.council.revision.replyTimeoutMs) || 0, 60_000);
   // Recover abandoned running requests.
   try {
     await pool.query(
@@ -875,7 +878,18 @@ export async function processOwnerPolishRequests(
         out.deferred += 1;
         continue;
       }
-      if (!sessionInfo) mode = "direct";
+      if (!sessionInfo) {
+        if (await sessionOwnedByOtherSource(pool, sessionId, localSourceId)) {
+          out.deferred += 1;
+          continue;
+        }
+        const ageMs = Date.now() - new Date(request.createdAt).getTime();
+        if (Number.isFinite(ageMs) && ageMs < sessionGraceMs) {
+          out.deferred += 1;
+          continue;
+        }
+        mode = "direct";
+      }
     } else if (mode === "btw" && !options.messenger) {
       // A source session is recorded but this dispatcher cannot reach sessions;
       // keep the job queued for the server scheduler instead of using direct mode.

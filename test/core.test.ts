@@ -2632,26 +2632,83 @@ test("dreams: scheduler catch-up, transient retry, manual dispatch while disable
   }
 });
 
+test("dreams: shared queue only claims runs for local sessions", async () => {
+  const nowMs = Date.now();
+  const localId = "ses_dream_local_host";
+  const remoteId = "ses_dream_remote_host";
+  const fixture = createDreamFixture([
+    {
+      id: localId,
+      title: "Local host dream",
+      updatedMs: nowMs - 20 * 60_000,
+      users: ["We decided that dreams should only run on the host that owns the OpenCode session database."],
+      assistants: ["Agreed: shared queue entries for other hosts must stay untouched until the owning host is active."],
+    },
+  ]);
+  try {
+    await pool.query("DELETE FROM dream_runs WHERE session_id = ANY($1::text[])", [[localId, remoteId]]);
+    const cfg: DreamsConfig = { ...DEFAULT_DREAMS_CONFIG, enabled: false, model: "test/model#low" };
+    const remoteIdRun = "33333333-3333-4333-8333-333333333333";
+    await pool.query(
+      `INSERT INTO dream_runs (id, session_id, title, trigger, status, scheduled_at, watermark, model, metadata)
+       VALUES ($1, $2, 'Remote host session', 'manual', 'queued', now(), '1', 'test/model', $3::jsonb)`,
+      [remoteIdRun, remoteId, JSON.stringify({ originSourceId: "remote-host" })],
+    );
+    const { enqueueDream } = await import("../src/core/dreams.ts");
+    const local = await enqueueDream(pool, localId, {
+      trigger: "manual",
+      opencodeDbPath: fixture.dbPath,
+      config: cfg,
+      allowDuplicate: true,
+    });
+    assert.ok(typeof local.metadata.originSourceId === "string" && local.metadata.originSourceId.length > 0);
+    const summary = await sweepDreams(pool, {
+      config: cfg,
+      opencodeDbPath: fixture.dbPath,
+      runner: async () => ({ answer: JSON.stringify({ candidates: [], handoff: null }) }),
+      now: new Date(Date.now() + 1000),
+      maxJobs: 5,
+      catchUp: false,
+    });
+    assert.equal(summary.processed, 1, "only the local session's queued dream is claimed");
+    const localRow = await pool.query<{ status: string }>("SELECT status FROM dream_runs WHERE id = $1", [local.id]);
+    assert.equal(localRow.rows[0].status, "no_candidates");
+    const remoteRow = await pool.query<{ status: string }>("SELECT status FROM dream_runs WHERE id = $1", [remoteIdRun]);
+    assert.equal(remoteRow.rows[0].status, "queued", "a run for another host's session must not be claimed or errored");
+  } finally {
+    await pool.query("DELETE FROM dream_runs WHERE session_id = ANY($1::text[])", [[localId, remoteId]]);
+    fixture.close();
+  }
+});
+
 test("dreams: abandoned-run recovery only requeues stale running rows", async () => {
   const freshId = "11111111-1111-4111-8111-111111111111";
   const staleId = "22222222-2222-4222-8222-222222222222";
-  await pool.query("DELETE FROM dream_runs WHERE id = ANY($1::uuid[])", [[freshId, staleId]]);
+  const foreignId = "44444444-4444-4444-8444-444444444444";
+  await pool.query("DELETE FROM dream_runs WHERE id = ANY($1::uuid[])", [[freshId, staleId, foreignId]]);
   await pool.query(
-    `INSERT INTO dream_runs (id, session_id, title, trigger, status, scheduled_at, started_at, attempts, watermark, model)
+    `INSERT INTO dream_runs (id, session_id, title, trigger, status, scheduled_at, started_at, attempts, watermark, model, metadata)
      VALUES
-       ($1, 'ses_recover_fresh', 'Fresh worker', 'idle', 'running', now(), now(), 1, '1', 'test/model'),
-       ($2, 'ses_recover_stale', 'Stale worker', 'idle', 'running', now(), now() - interval '20 minutes', 1, '1', 'test/model')`,
-    [freshId, staleId],
+       ($1, 'ses_recover_fresh', 'Fresh worker', 'idle', 'running', now(), now(), 1, '1', 'test/model', '{}'::jsonb),
+       ($2, 'ses_recover_stale', 'Stale worker', 'idle', 'running', now(), now() - interval '20 minutes', 1, '1', 'test/model', '{}'::jsonb),
+       ($3, 'ses_recover_foreign', 'Foreign host', 'idle', 'running', now(), now() - interval '20 minutes', 1, '1', 'test/model', '{"originSourceId":"other-host"}'::jsonb)`,
+    [freshId, staleId, foreignId],
   );
   try {
     const recovered = await recoverAbandonedDreamRuns(pool, { minAgeMs: 15 * 60_000 });
-    assert.equal(recovered, 1, "fresh running rows must not be stolen");
+    assert.equal(recovered, 1, "fresh running rows and other-host runs must not be stolen");
     const fresh = await pool.query<{ status: string; attempts: number }>(
       "SELECT status, attempts FROM dream_runs WHERE id = $1",
       [freshId],
     );
     assert.equal(fresh.rows[0].status, "running");
     assert.equal(fresh.rows[0].attempts, 1);
+    const foreign = await pool.query<{ status: string; attempts: number }>(
+      "SELECT status, attempts FROM dream_runs WHERE id = $1",
+      [foreignId],
+    );
+    assert.equal(foreign.rows[0].status, "running");
+    assert.equal(foreign.rows[0].attempts, 1);
     const stale = await pool.query<{
       status: string;
       attempts: number;
@@ -2663,7 +2720,7 @@ test("dreams: abandoned-run recovery only requeues stale running rows", async ()
     assert.match(stale.rows[0].error, /interrupted; requeued/);
     assert.equal(stale.rows[0].metadata.recovered, true);
   } finally {
-    await pool.query("DELETE FROM dream_runs WHERE id = ANY($1::uuid[])", [[freshId, staleId]]);
+    await pool.query("DELETE FROM dream_runs WHERE id = ANY($1::uuid[])", [[freshId, staleId, foreignId]]);
   }
 });
 
@@ -2766,7 +2823,7 @@ test("rpc: brain contract handlers cover read/write flows, errors, JSON safety a
 
   const meta = assertOk(await call("meta"), "meta");
   assert.equal(meta.rpcId, "brain");
-  assert.equal(meta.schemaVersion, 17);
+  assert.equal(meta.schemaVersion, 19);
   assert.ok(meta.scopes.some((scope: any) => scope.slug === "work"));
   assert.ok(meta.agents.some((agent: any) => agent.id === "build"));
 
@@ -7602,12 +7659,14 @@ test("v13 dreams/mining exclude Council and internal agent sessions", () => {
     "council-domain-data",
     "council-privacy-scope",
     "council",
+    "memory-judge",
     "ontology-builder",
     "dreamer",
   ]) {
     const reason = miningExclusionReason({ ...base, agent });
     assert.ok(reason && reason.includes("excluded"), `expected ${agent} excluded, got ${String(reason)}`);
   }
+  assert.ok(miningExclusionReason({ ...base, agent: "build", title: "Memory judge ses_abc123" }));
   assert.equal(miningExclusionReason({ ...base, agent: "build" }), null);
   assert.equal(miningExclusionReason({ ...base, agent: "build", title: "council chairman session" }), null, "title alone is not used for agent exclusion");
 });
@@ -9111,6 +9170,13 @@ test("v14 pgGraph Stage B: certified ontology projection in the combined graph, 
   assert.ok(!linkRows.rows.some((r: any) => r.item_id === pageArchived.id));
   assert.ok(!linkRows.rows.some((r: any) => r.relation === "ontology_link_source"));
 
+  // Projection refresh must be differential: an unchanged refresh emits no pgGraph sync rows.
+  const syncBefore = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM graph._sync_log");
+  await pool.query("SELECT public.refresh_ontology_graph_projection()");
+  await pool.query("SELECT public.refresh_ontology_graph_projection()");
+  const syncAfter = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM graph._sync_log");
+  assert.equal(syncAfter.rows[0].count, syncBefore.rows[0].count, "unchanged ontology refresh must not churn graph sync log");
+
   // Default-on exploration through the combined graph.
   const explore = await graphExplore(pool, build, { fromId: itemActive.item.id, depth: 2 });
   assert.equal(explore.includeOntology, true);
@@ -10254,6 +10320,7 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
     // --- judge queue with mocked runner (no real model calls) ---
     const judgeResult = await runPendingJudgeJobs(pool, {
       telemetryConfig,
+      sourceId: "host-c",
       dbPath: dbC,
       limit: 5,
       runner: async (input) => {
@@ -10302,7 +10369,7 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
     assert.ok(judgeCalls.rows[0].count >= 2);
 
     // --- missed opportunity detection ---
-    const missedFirst = await runMissedOpportunitySweep(pool, { dbPath: dbC, limit: 20, telemetryConfig, minStartedAt: new Date(0) });
+    const missedFirst = await runMissedOpportunitySweep(pool, { dbPath: dbC, limit: 20, telemetryConfig, sourceId: "host-c", minStartedAt: new Date(0) });
     assert.ok(missedFirst.flagged >= 1, JSON.stringify(missedFirst));
     const missedRows = await pool.query<any>("SELECT * FROM memory_help_scores WHERE session_id = 'ses_ins_missed' AND turn_id LIKE 'missed:%'");
     assert.equal(missedRows.rows.length, 1);
@@ -10310,7 +10377,7 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
     assert.equal(missedRows.rows[0].source_id, "host-c");
     assert.ok(missedRows.rows[0].signals.promptExcerpt.includes("Orchid"));
     assert.ok(Array.isArray(missedRows.rows[0].signals.candidateRefs) && missedRows.rows[0].signals.candidateRefs.length > 0);
-    const missedAgain = await runMissedOpportunitySweep(pool, { dbPath: dbC, limit: 20, telemetryConfig, minStartedAt: new Date(0) });
+    const missedAgain = await runMissedOpportunitySweep(pool, { dbPath: dbC, limit: 20, telemetryConfig, sourceId: "host-c", minStartedAt: new Date(0) });
     assert.equal(missedAgain.flagged, 0);
     const missedCount = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM memory_help_scores WHERE session_id = 'ses_ins_missed'");
     assert.equal(missedCount.rows[0].count, 1);
@@ -10335,6 +10402,7 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
       dbPath: dbC,
       limit: 20,
       telemetryConfig: { ...telemetryConfig, missedOpportunity: { semantic: false, minSimilarity: 0.58 } },
+      sourceId: "host-c",
       minStartedAt: new Date(0),
     });
     const semOffRow = await pool.query<any>("SELECT * FROM memory_help_scores WHERE session_id = 'ses_ins_sem_off'");
@@ -10351,6 +10419,7 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
       dbPath: dbC,
       limit: 20,
       telemetryConfig: { ...telemetryConfig, missedOpportunity: { semantic: true, minSimilarity: 0.58 } },
+      sourceId: "host-c",
       minStartedAt: new Date(0),
       embedder: async () => vec,
     });
@@ -10407,6 +10476,7 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
       dbPath: dbC,
       limit: 50,
       telemetryConfig: { ...telemetryConfig, missedOpportunity: { semantic: false, minSimilarity: 0.58 } },
+      sourceId: "host-c",
     });
     const preCutoffRows = await pool.query<{ count: number }>(
       "SELECT count(*)::int AS count FROM memory_help_scores WHERE session_id = 'ses_ins_precutoff'",
@@ -10416,6 +10486,7 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
       dbPath: dbC,
       limit: 50,
       telemetryConfig: { ...telemetryConfig, missedOpportunity: { semantic: false, minSimilarity: 0.58 } },
+      sourceId: "host-c",
       minStartedAt: new Date(0),
     });
     assert.ok(explicitCutoff.evaluated >= 1, JSON.stringify(explicitCutoff));
@@ -10439,13 +10510,13 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
       retentionDays: 0,
       judge: { ...telemetryConfig.judge, enabled: false },
     };
-    await runInsightsMaintenance(pool, { telemetryConfig: keepConfig, dbPath: dbC, scoreLimit: 1, missedLimit: 1, minStartedAt: new Date(0) });
+    await runInsightsMaintenance(pool, { telemetryConfig: keepConfig, sourceId: "host-c", dbPath: dbC, scoreLimit: 1, missedLimit: 1, minStartedAt: new Date(0) });
     assert.equal(
       (await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM memory_retrieval_events WHERE id = $1", [oldEvent.rows[0].id])).rows[0].count,
       1,
     );
     const pruneConfig = { ...keepConfig, retentionDays: 7 };
-    const pruned = await runInsightsMaintenance(pool, { telemetryConfig: pruneConfig, dbPath: dbC, scoreLimit: 1, missedLimit: 1, minStartedAt: new Date(0) });
+    const pruned = await runInsightsMaintenance(pool, { telemetryConfig: pruneConfig, sourceId: "host-c", dbPath: dbC, scoreLimit: 1, missedLimit: 1, minStartedAt: new Date(0) });
     assert.ok(Number(pruned.pruned.retrievalEvents || 0) >= 1);
     assert.equal(
       (await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM memory_retrieval_events WHERE id = $1", [oldEvent.rows[0].id])).rows[0].count,

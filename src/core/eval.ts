@@ -214,7 +214,15 @@ export function runOpencodePrompt(
     const cwd = options.cwd && existsSync(options.cwd) ? options.cwd : undefined;
     let child;
     try {
-      child = spawn(bin, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], cwd });
+      // Headless prompt runs (council seats, judge, miner, dreamer, ontology builder)
+      // load the global brain plugin too. Keep their plugin side-effect free: no
+      // background schedulers, dream sweeps or recovery races inside short-lived CLIs.
+      child = spawn(bin, args, {
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        cwd,
+        env: { ...process.env, BRAIN_DISABLE_BACKGROUND_SCHEDULERS: "1" },
+      });
     } catch (error) {
       resolve({
         answer: "",
@@ -228,22 +236,16 @@ export function runOpencodePrompt(
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try {
-        child.kill();
-      } catch {
-        // ignore
-      }
-    }, timeoutMs);
-    child.stdout.on("data", (chunk) => {
-      stdout += String(chunk);
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
-    });
-    const finish = (code: number | null, spawnError?: Error) => {
-      clearTimeout(timer);
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+    let exitTimer: ReturnType<typeof setTimeout> | null = null;
+    const finishOnce = (code: number | null, spawnError?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      if (exitTimer) clearTimeout(exitTimer);
       const tokens: LiftTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
       let cost = 0;
       const texts: string[] = [];
@@ -308,8 +310,34 @@ export function runOpencodePrompt(
         ...(error ? { error } : {}),
       });
     };
-    child.on("error", (error) => finish(null, error));
-    child.on("close", (code) => finish(code));
+    child.stdout.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }, 5_000);
+    }, timeoutMs);
+    child.on("error", (error) => finishOnce(null, error));
+    // If the CLI exits but a descendant still holds stdout/stderr open, settle
+    // shortly after exit instead of leaving the dream/seat stuck in "running".
+    child.on("exit", (code) => {
+      exitTimer = setTimeout(() => finishOnce(code), 500);
+    });
+    child.on("close", (code) => finishOnce(code));
   });
 }
 

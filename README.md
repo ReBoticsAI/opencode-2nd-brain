@@ -72,7 +72,7 @@ Based on the public documentation above, these are the capabilities that are uni
 ### Where other projects are ahead
 
 - **Install friction:** Mind, opencode-mem, claude-mem, agentmemory, Basic Memory, and Mem0's library mode do not require Docker or a PostgreSQL server. Second Brain does.
-- **Cross-agent reach:** Mind, claude-mem, agentmemory, Mem0, and Basic Memory work across many agents via MCP, SDKs, or hooks. Second Brain 0.2.7 is intentionally OpenCode-native and does not ship an MCP server.
+- **Cross-agent reach:** Mind, claude-mem, agentmemory, Mem0, and Basic Memory work across many agents via MCP, SDKs, or hooks. Second Brain 0.2.8 is intentionally OpenCode-native and does not ship an MCP server.
 - **Communities and benchmarks:** claude-mem, Mem0, and agentmemory have much larger communities; several projects publish benchmark numbers or polished comparisons. Second Brain ships a deterministic eval harness and answer-lift runner, but does not yet publish a public benchmark leaderboard.
 - **Plain-file ownership:** Basic Memory is Markdown-first, and Mind/opencode-mem offer optional Markdown vaults/autosync. Second Brain's primary store is PostgreSQL; pages can be exported to Markdown, but the database is the source of truth.
 - **Hosted/cloud convenience:** Mem0 Platform, claude-mem Cloud Sync, and Basic Memory Cloud offer managed sync. Second Brain is self-hosted on your machine by design.
@@ -190,6 +190,16 @@ brain telemetry config --retention-days 0 --judge-enabled true
 ```
 
 The judge-aware **Memory Help Score (0-100, heuristic)** is `0.60 * helpRate + 0.25 * retrievalSuccessRate + 0.15 * adoptionRate` (judge verdict when available, deterministic signals otherwise), with sample-size warnings, deterministic-only comparison, judge coverage/agreement/misled counts and per-agent breakdowns. Causal validation stays with `brain eval-lift`. Observability retention is **forever by default** (`telemetry.retentionDays=0`); set a positive number of days later to prune only telemetry/insight rows - memory data is never touched. The Desktop GUI Analytics tab shows the same Memory Impact panel with owner feedback buttons.
+
+## Multi-host setups
+
+One Postgres brain can serve multiple OpenCode hosts (for example a Linux hub plus Windows Desktop) while keeping host-local session work isolated:
+
+- Run the **same package version** with exactly one plugin load per host (do not also load a second/dev copy).
+- Point both `brain.json` files at the shared `databaseUrl`; give each host a unique stable `telemetry.sourceId` (for example `hub` and `desktop-1`). Each local OpenCode SQLite database must be synced by exactly one source ID.
+- Telemetry primary/unique keys include `source_id` (schema 19). Dreams claim/recover only runs for sessions present in the local OpenCode SQLite DB; memory scoring, judged turns, missed-opportunity sweeps, Council `/btw` revisions and owner polish only process sessions owned by the local source; background schedulers start once per process and are disabled in headless `opencode run` children.
+- Memory items, pages, ontology, Council reviews, notifications and the graph remain shared across hosts.
+- Run migrations once against the shared database and restart each host's OpenCode server after updating.
 
 ## Configuration locations
 

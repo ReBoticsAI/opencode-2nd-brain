@@ -993,7 +993,7 @@ export async function getTelemetrySummary(
   const activeDaysResult = await db.query(
     `SELECT count(DISTINCT u.day)::int AS active_days
        FROM telemetry_usage u
-       JOIN telemetry_sessions s ON s.session_id = u.session_id
+       JOIN telemetry_sessions s ON s.session_id = u.session_id AND s.source_id = u.source_id
       WHERE ${uWhere}`,
     uParams,
   );
@@ -1034,7 +1034,7 @@ export async function getTelemetrySummary(
             COALESCE(sum(u.tokens_cache_write), 0)::float8 AS tokens_cache_write,
             COALESCE(sum(u.cost), 0)::float8 AS cost
        FROM telemetry_usage u
-       JOIN telemetry_sessions s ON s.session_id = u.session_id
+       JOIN telemetry_sessions s ON s.session_id = u.session_id AND s.source_id = u.source_id
       WHERE ${uWhere}
       GROUP BY u.agent`,
     uParams,
@@ -1050,7 +1050,7 @@ export async function getTelemetrySummary(
             COALESCE(sum(t.succeeded), 0)::int AS tool_succeeded,
             COALESCE(sum(t.failed), 0)::int AS tool_failed
        FROM telemetry_tools t
-       JOIN telemetry_sessions s ON s.session_id = t.session_id
+       JOIN telemetry_sessions s ON s.session_id = t.session_id AND s.source_id = t.source_id
       WHERE ${sWhere}
       GROUP BY t.agent`,
     sParams,
@@ -1121,7 +1121,7 @@ export async function getTelemetrySummary(
             COALESCE(sum(u.tokens_cache_write), 0)::float8 AS tokens_cache_write,
             COALESCE(sum(u.cost), 0)::float8 AS cost
        FROM telemetry_usage u
-       JOIN telemetry_sessions s ON s.session_id = u.session_id
+       JOIN telemetry_sessions s ON s.session_id = u.session_id AND s.source_id = u.source_id
       WHERE ${uWhere}
       GROUP BY u.model_id, u.model_provider, u.model_variant
       ORDER BY COALESCE(sum(u.steps), 0) DESC, u.model_id, u.model_variant`,
@@ -1156,7 +1156,7 @@ export async function getTelemetrySummary(
             COALESCE(sum(u.tokens_reasoning), 0)::float8 AS tokens_reasoning,
             COALESCE(sum(u.cost), 0)::float8 AS cost
        FROM telemetry_usage u
-       JOIN telemetry_sessions s ON s.session_id = u.session_id
+       JOIN telemetry_sessions s ON s.session_id = u.session_id AND s.source_id = u.source_id
       WHERE ${uWhere}
       GROUP BY u.day
       ORDER BY u.day`,
@@ -1176,7 +1176,7 @@ export async function getTelemetrySummary(
                  THEN round((sum(t.total_duration_ms)::numeric / sum(t.calls))::numeric, 1)::float8
                  ELSE 0 END AS avg_ms
        FROM telemetry_tools t
-       JOIN telemetry_sessions s ON s.session_id = t.session_id
+       JOIN telemetry_sessions s ON s.session_id = t.session_id AND s.source_id = t.source_id
       WHERE ${toolWhere}
       GROUP BY t.tool
       ORDER BY COALESCE(sum(t.calls), 0) DESC, t.tool

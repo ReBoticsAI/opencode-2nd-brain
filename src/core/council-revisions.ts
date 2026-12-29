@@ -11,6 +11,7 @@ import { notifyCouncilSystemAlert } from "./council-alerts.ts";
 import { recordModelCall } from "./model-calls.ts";
 import { tryEmbedChunkIds } from "./embed.ts";
 import { normalizeAliases, chunkText, redactSecrets, summarizeText } from "./text.ts";
+import { resolveLocalSourceId, sessionOwnedByOtherSource } from "./source-id.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -2118,10 +2119,12 @@ export interface ProcessRevisionResult {
 export async function processRevisionRequests(
   pool: Pool,
   messenger?: CouncilSessionMessenger | null,
-  options: { brainConfig?: BrainConfig; limit?: number; freshRunner?: FreshRevisionRunner } = {},
+  options: { brainConfig?: BrainConfig; limit?: number; freshRunner?: FreshRevisionRunner; sourceId?: string } = {},
 ): Promise<ProcessRevisionResult> {
   const brainConfig = options.brainConfig ?? loadConfig();
   const rev = brainConfig.council.revision;
+  const localSourceId = resolveLocalSourceId(options.sourceId ?? brainConfig.telemetry?.sourceId);
+  const sessionGraceMs = Math.max(Number(rev.replyTimeoutMs) || 0, 60_000);
   const out: ProcessRevisionResult = { processed: 0, applied: 0, failed: 0, deferred: 0, timedOutStale: 0 };
 
   // Recover requests stuck in "running" after a crash/restart.
@@ -2245,8 +2248,22 @@ export async function processRevisionRequests(
         } catch (error) {
           sessionError = `could not open source session: ${sanitizeRevisionError(error)}`;
         }
-        if (!sessionError && (!session || session.archived)) {
-          sessionError = session?.archived ? "source session is archived" : "source session not found";
+        if (!sessionError && !session) {
+          // Only the host that owns the OpenCode session database can run /btw.
+          // Leave other hosts' requests queued for that host; fall back only after
+          // a grace period when the session is genuinely gone.
+          if (await sessionOwnedByOtherSource(pool, request.sourceSessionId, localSourceId)) {
+            out.deferred += 1;
+            continue;
+          }
+          const ageMs = Date.now() - new Date(request.createdAt).getTime();
+          if (Number.isFinite(ageMs) && ageMs < sessionGraceMs) {
+            out.deferred += 1;
+            continue;
+          }
+          sessionError = "source session not found";
+        } else if (!sessionError && session?.archived) {
+          sessionError = "source session is archived";
         }
         if (sessionError) {
           if (await convertToFresh(`${sessionError}; automatic fresh revision fallback`)) {

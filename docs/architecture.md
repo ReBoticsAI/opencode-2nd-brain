@@ -36,7 +36,7 @@ OpenCode session (TUI/Desktop/CLI)
 
 ## Database schema
 
-- 17 migrations (schema version 17) in `src/core/migrations/`.
+- 19 migrations (schema version 19) in `src/core/migrations/`.
 - Core tables: scopes, agents, grants, items, item_versions, item_aliases, chunks, edges, episodes, pages, sources, audit_log, review-related tables, graph projection tables, ontology tables, telemetry/model-call ledger, notifications, Council runs/revisions/curation/feedback, Dreams runs/jobs.
 - Row-level security: 45 tables/views enforce grants and sensitivity through `brain_can_read`, with `brain_reader` used for agent-scoped reads. `brain doctor` verifies RLS coverage and `graph` extension health. Observability tables (`telemetry_*`, `memory_retrieval_events`, `memory_help_scores`, `memory_insight_feedback`) are owner-only.
 - pgGraph: registered tables/edges rebuilt by `deploy/scripts/pggraph-setup.sql` (re-run after logical restores because relation OIDs change).

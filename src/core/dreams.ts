@@ -39,6 +39,7 @@ import {
 import { enqueueDreamCouncilRuns } from "./council.ts";
 import { autonomousCouncilActive } from "./council-alerts.ts";
 import { loadAccess, OWNER_AGENT_ID, type Access } from "./policy.ts";
+import { resolveLocalSourceId } from "./source-id.ts";
 import {
   buildFullSessionDigests,
   buildSessionDigest,
@@ -263,6 +264,15 @@ export interface RunClaimedOptions {
   remineAll?: boolean;
   now?: Date;
   retryBackoffMs?: number;
+}
+
+/**
+ * Local machine identity used to isolate the shared dream queue per OpenCode host.
+ * Both the z440 hub and remote desktop clients share one Postgres database, but
+ * each host has its own local OpenCode SQLite session database.
+ */
+export function localDreamSourceId(explicit?: string): string {
+  return resolveLocalSourceId(explicit);
 }
 
 export interface RunDreamsOptions extends RunClaimedOptions {
@@ -816,12 +826,18 @@ interface ScheduleParams {
   allowDuplicate: boolean;
   model: string;
   metadata?: Record<string, unknown>;
+  sourceId?: string;
+}
+
+function withOriginSourceId(metadata: Record<string, unknown> | undefined, sourceId?: string): Record<string, unknown> {
+  return { originSourceId: localDreamSourceId(sourceId), ...(metadata ?? {}) };
 }
 
 async function scheduleDreamRun(
   pool: Pool,
   params: ScheduleParams,
 ): Promise<{ run: DreamRun | null; reason: string }> {
+  const metadata = withOriginSourceId(params.metadata, params.sourceId);
   try {
     return await withTransaction(pool, async (client) => {
       const active = await client.query<DreamRunRow>(
@@ -868,7 +884,7 @@ async function scheduleDreamRun(
               params.session.projectId,
               params.session.agent,
               params.model || existingRow.model,
-              JSON.stringify(params.metadata ?? {}),
+              JSON.stringify(metadata),
             ],
           );
           return { run: mapDreamRun(updated.rows[0]), reason: "updated" };
@@ -909,7 +925,7 @@ async function scheduleDreamRun(
           params.scheduledAt,
           params.watermark,
           params.model,
-          JSON.stringify(params.metadata ?? {}),
+          JSON.stringify(metadata),
         ],
       );
       return { run: mapDreamRun(inserted.rows[0]), reason: "created" };
@@ -994,6 +1010,8 @@ async function claimNextDue(
   pool: Pool,
   triggers: DreamTrigger[],
   now: Date,
+  localSessionIds: string[],
+  sourceId: string,
 ): Promise<DreamRun | null> {
   const result = await pool.query<DreamRunRow>(
     `WITH next AS (
@@ -1001,6 +1019,8 @@ async function claimNextDue(
         WHERE status = 'queued'
           AND scheduled_at <= $1
           AND trigger = ANY($2::text[])
+          AND session_id = ANY($3::text[])
+          AND (metadata->>'originSourceId' IS NULL OR metadata->>'originSourceId' = $4)
         ORDER BY scheduled_at ASC, created_at ASC
         LIMIT 1
         FOR UPDATE SKIP LOCKED
@@ -1010,7 +1030,7 @@ async function claimNextDue(
        FROM next
       WHERE d.id = next.id
       RETURNING ${DREAM_COLUMNS.split(",").map((column) => `d.${column.trim()}`).join(", ")}`,
-    [now, triggers],
+    [now, triggers, localSessionIds, sourceId],
   );
   return result.rows[0] ? mapDreamRun(result.rows[0]) : null;
 }
@@ -2049,7 +2069,7 @@ export async function runQueuedDreamById(
 export async function enqueueCatchUpDreams(
   pool: Pool,
   cfg: DreamsConfig,
-  options: { opencodeDbPath?: string; now?: Date; limit?: number } = {},
+  options: { opencodeDbPath?: string; now?: Date; limit?: number; sourceId?: string } = {},
 ): Promise<DreamRun[]> {
   if (!cfg.enabled) return [];
   const now = options.now ?? new Date();
@@ -2085,6 +2105,7 @@ export async function enqueueCatchUpDreams(
         allowDuplicate: false,
         model: cfg.model,
         metadata: { source: "catch_up" },
+        sourceId: options.sourceId,
       });
       if (scheduled.run && scheduled.reason === "created") created.push(scheduled.run);
     } catch {
@@ -2102,16 +2123,18 @@ export async function enqueueCatchUpDreams(
  */
 export async function recoverAbandonedDreamRuns(
   pool: Pool,
-  options: { minAgeMs?: number; now?: Date } = {},
+  options: { minAgeMs?: number; now?: Date; sourceId?: string } = {},
 ): Promise<number> {
   const minAgeMs = Math.max(Math.floor(options.minAgeMs ?? 15 * 60_000), 60_000);
   const now = options.now ?? new Date();
   const cutoff = new Date(now.getTime() - minAgeMs);
+  const sourceId = localDreamSourceId(options.sourceId);
   const rows = await pool.query<DreamRunRow>(
     `SELECT ${DREAM_COLUMNS} FROM dream_runs
       WHERE status = 'running' AND (started_at IS NULL OR started_at < $1)
+        AND (metadata->>'originSourceId' IS NULL OR metadata->>'originSourceId' = $2)
       ORDER BY started_at ASC NULLS FIRST`,
-    [cutoff],
+    [cutoff, sourceId],
   );
   let recovered = 0;
   for (const row of rows.rows) {
@@ -2149,6 +2172,7 @@ export interface SweepDreamsOptions extends RunClaimedOptions {
   maxJobs?: number;
   catchUp?: boolean;
   catchUpLimit?: number;
+  sourceId?: string;
 }
 
 export async function sweepDreams(
@@ -2156,6 +2180,7 @@ export async function sweepDreams(
   options: SweepDreamsOptions = {},
 ): Promise<{ processed: number; created: number; pruned: number; results: DreamRun[] }> {
   const now = options.now ?? new Date();
+  const sourceId = localDreamSourceId(options.sourceId);
   let cfg = options.config;
   if (!cfg) {
     try {
@@ -2170,6 +2195,20 @@ export async function sweepDreams(
   } catch {
     // Retention failure must not block due dreams.
   }
+  let localSessionIds: string[];
+  try {
+    const opened = readSessionSnapshots(options.opencodeDbPath);
+    try {
+      localSessionIds = opened.snapshots.map((snapshot) => snapshot.session.id);
+    } finally {
+      opened.close();
+    }
+  } catch (error) {
+    console.error(
+      `[brain] dream sweep warning: local OpenCode DB unavailable: ${redactSecrets(errorMessage(error)).slice(0, 200)}`,
+    );
+    return { processed: 0, created: 0, pruned, results: [] };
+  }
   let created = 0;
   if (cfg.enabled && options.catchUp !== false) {
     try {
@@ -2177,6 +2216,7 @@ export async function sweepDreams(
         opencodeDbPath: options.opencodeDbPath,
         now,
         limit: options.catchUpLimit ?? 5,
+        sourceId,
       });
       created = made.length;
     } catch (error) {
@@ -2188,7 +2228,7 @@ export async function sweepDreams(
   const maxJobs = Math.min(Math.max(Math.floor(options.maxJobs ?? 3), 1), 25);
   const results: DreamRun[] = [];
   while (results.length < maxJobs) {
-    const claimed = await claimNextDue(pool, triggers, options.now ?? new Date());
+    const claimed = await claimNextDue(pool, triggers, options.now ?? new Date(), localSessionIds, sourceId);
     if (!claimed) break;
     const finished = await runClaimedDream(pool, claimed, { ...options, config: cfg });
     results.push(finished);
