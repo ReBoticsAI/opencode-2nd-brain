@@ -33,7 +33,7 @@ SELECT graph.add_edge(
   to_column := 'to_id',
   label := 'relates_to',
   bidirectional := true,
-  weight_column := 'weight',
+  weight_column := NULL,
   label_column := 'type'
 );
 

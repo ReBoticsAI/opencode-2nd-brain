@@ -168,6 +168,7 @@ If the embeddings provider is unreachable or returns wrong dimensions, writes st
 ## Dreams, Council, and ontology models
 
 - `dreams.model` - OpenCode model for the hidden `dreamer` agent (OpenCode Go models).
+- **Long sessions:** normal dreams use a bounded digest that now samples across the whole session instead of only the newest tail. To mine every prompt and visible assistant reply in a long or resumed session, run `brain dreams run --session <sessionId> --full` (add `--model`/`--timeout` as needed). Full mode splits the chronological history into bounded segments, dedupes candidates across segments, records segment hashes/counts and token/cost totals on the run, and still queues proposals through normal review/Council.
 - `ontology.compileModel` - OpenCode model for the hidden `ontology-builder` agent.
 - `council.seats.*` - models for `evidenceAuditor`, `skepticArchivist`, `domainData`, `privacyScope`, and `chairman`. Setup defaults all five to the selected Council model; edit `brain.json` or use the GUI to customize per seat.
 

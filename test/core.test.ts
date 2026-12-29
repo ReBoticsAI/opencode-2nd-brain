@@ -75,6 +75,7 @@ import {
 } from "../src/core/insights.ts";
 import {
   MAX_DIGEST_CHARS,
+  buildFullSessionDigests,
   buildSessionDigest,
   mineSessions,
   miningExclusionReason,
@@ -1429,6 +1430,21 @@ test("session mining: digest bounds, candidate validation, review queue and RLS"
   assert.equal(digest.userCount, 2);
   assert.equal(digest.assistantCount, 2);
 
+  // Full-session segments cover the whole history in chronological chunks instead of only the tail.
+  const longUsers = Array.from({ length: 16 }, (_, i) => `Early user marker U${i}: ${"planning ".repeat(80)}decision-${i}`);
+  const longAssistants = Array.from({ length: 16 }, (_, i) => `Answer marker A${i}: ${"details ".repeat(110)}`);
+  const segments = buildFullSessionDigests(session, { users: longUsers, assistants: longAssistants });
+  assert.ok(segments.length > 1, `expected multiple full-session segments, got ${segments.length}`);
+  assert.ok(segments[0].text.includes("Full-session mining pass: segment 1 of"));
+  assert.ok(segments.some((segment) => segment.text.includes("Early user marker U0")));
+  assert.ok(segments.some((segment) => segment.text.includes("Early user marker U15")));
+  assert.ok(segments.some((segment) => segment.text.includes("Answer marker A15")));
+  for (const segment of segments) {
+    assert.ok(segment.chars <= MAX_DIGEST_CHARS, `segment exceeds digest bound: ${segment.chars}`);
+    assert.equal(segment.sha256.length, 64);
+  }
+  assert.ok(segments.reduce((sum, segment) => sum + segment.chars, 0) > MAX_DIGEST_CHARS);
+
   const parsed = parseMiningCandidates(`\`\`\`json
   {"candidates":[
     {"kind":"decision","title":"Use project folders for research sources","body":"Raw sources stay in project folders; agent reads on demand. API key sk-1234567890abcdefghij should be redacted.","scope":"work","sensitivity":2,"confidence":1.2,"importance":9,"aliases":["project folder sources","project folder sources"],"reason":"The user decided this."},
@@ -2252,6 +2268,87 @@ test("dreams: idle queue/cancel, manual run, pending review, handoff, notificati
   }
 });
 
+test("dreams: full-session mining covers long histories across chronological segments", async () => {
+  const nowMs = Date.now();
+  const fixtureId = `ses_dream_full_${nowMs}`;
+  const users = Array.from({ length: 16 }, (_, i) => `Early segment marker U${i}: ${"planning ".repeat(80)} decision-${i}`);
+  const assistants = Array.from({ length: 16 }, (_, i) => `Answer marker A${i}: ${"details ".repeat(110)}`);
+  const fixture = createDreamFixture([
+    {
+      id: fixtureId,
+      title: "Full history fixture",
+      updatedMs: nowMs - 60_000,
+      users,
+      assistants,
+    },
+  ]);
+  try {
+    const prompts: string[] = [];
+    const runner: DreamPromptRunner = async (input) => {
+      prompts.push(input.prompt);
+      const isFirst = prompts.length === 1;
+      return {
+        answer: JSON.stringify({
+          candidates: isFirst
+            ? [
+                {
+                  kind: "decision",
+                  title: `Full-history early decision ${nowMs}`,
+                  body: "Decision captured from the first chronological full-session segment.",
+                  scope: "work",
+                  sensitivity: 1,
+                  confidence: 0.9,
+                  importance: 4,
+                  reason: "First segment contains the original decision.",
+                },
+              ]
+            : [],
+          handoff: null,
+        }),
+        tokens: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
+        cost: 0.001,
+      };
+    };
+    const summary = await runDreamsNow(pool, {
+      config: { ...DEFAULT_DREAMS_CONFIG, enabled: true, model: "test/model#low" },
+      opencodeDbPath: fixture.dbPath,
+      sessionId: fixtureId,
+      all: true,
+      full: true,
+      runner,
+      model: "test/model#low",
+    });
+    assert.ok(prompts.length >= 2, `expected >=2 segment calls, got ${prompts.length}`);
+    assert.equal(summary.errors, 0);
+    assert.equal(summary.candidatesCreated, 1);
+    assert.ok(prompts.some((prompt) => prompt.includes("Full-session mining pass: segment 1 of")));
+    assert.ok(prompts.some((prompt) => prompt.includes("Early segment marker U0")));
+    assert.ok(prompts.some((prompt) => prompt.includes("Early segment marker U15")));
+    assert.ok(prompts.some((prompt) => prompt.includes("Answer marker A15")));
+    const result = summary.results[0];
+    assert.ok(result.runId);
+    const row = await pool.query<{
+      status: string;
+      candidate_count: number;
+      digest_chars: number;
+      metadata: Record<string, any>;
+    }>(
+      "SELECT status, candidate_count, digest_chars, metadata FROM dream_runs WHERE id = $1",
+      [result.runId],
+    );
+    assert.equal(row.rows[0].status, "needs_review");
+    assert.equal(row.rows[0].candidate_count, 1);
+    assert.ok(row.rows[0].digest_chars > MAX_DIGEST_CHARS);
+    assert.equal(row.rows[0].metadata.fullPass, true);
+    assert.ok(Number(row.rows[0].metadata.segmentCount) >= 2);
+    assert.equal(row.rows[0].metadata.segments.length, row.rows[0].metadata.segmentCount);
+    assert.equal(row.rows[0].metadata.tokens.input, 10 * prompts.length);
+    assert.equal(row.rows[0].metadata.tokens.output, 5 * prompts.length);
+  } finally {
+    fixture.close();
+  }
+});
+
 test("dreams: scheduler catch-up, transient retry, manual dispatch while disabled and cancel", async () => {
   const nowMs = Date.now();
   const fixture = createDreamFixture([
@@ -2575,7 +2672,7 @@ test("rpc: brain contract handlers cover read/write flows, errors, JSON safety a
 
   const meta = assertOk(await call("meta"), "meta");
   assert.equal(meta.rpcId, "brain");
-  assert.equal(meta.schemaVersion, 16);
+  assert.equal(meta.schemaVersion, 17);
   assert.ok(meta.scopes.some((scope: any) => scope.slug === "work"));
   assert.ok(meta.agents.some((agent: any) => agent.id === "build"));
 

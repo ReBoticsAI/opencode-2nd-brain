@@ -217,7 +217,7 @@ export async function createBackup(options: CreateBackupOptions = {}): Promise<C
   const manifest: BackupManifest = {
     format: "second-brain-backup-v1",
     createdAt: new Date().toISOString(),
-    appVersion: options.appVersion || "0.2.3",
+    appVersion: options.appVersion || "0.2.4",
     schemaVersion: querySchemaVersion(ctx, user, db, runner),
     database: db,
     user,

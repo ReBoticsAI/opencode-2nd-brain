@@ -164,3 +164,12 @@ Only when you explicitly set `telemetry.retentionDays > 0` do old observability 
 ### Installed skills, docs, or AGENTS.md look stale after upgrade
 
 `brain upgrade` replaces managed app files under `<dataDir>/app` (including `skills/`, `docs/`, and `deploy/` templates), refreshes hidden agent templates such as `memory-judge.md`, and rewrites the fenced Second Brain block in `<opencodeDir>/AGENTS.md` from the latest `deploy/AGENTS.global.md` (content outside the markers is preserved). If you maintain an unmanaged/manual install (for example a source checkout referenced directly as a plugin), update that checkout and refresh its skills, docs, and AGENTS.md yourself, then restart or reload OpenCode.
+### Earlier decisions in a long-lived session were never mined
+
+Normal Dreams digests are bounded and sample across the whole session, but a very long session may still contain more history than one digest can represent. Mine all prompts/replies explicitly:
+
+```bash
+brain dreams run --session <sessionId> --full
+```
+
+Full mode runs the dreamer over chronological segments of the redacted session and dedupes candidates; results appear in Review/Council like any other dream. Candidates remain pending/reviewable until approved. If pgGraph graph tools fail with a `weight sync` error on schema <17, run `brain migrate` (schema 17 re-registers the memory edge without the incompatible numeric weight column and rebuilds the graph projection).

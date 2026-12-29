@@ -351,9 +351,10 @@ Sessions, telemetry & dreams
                    [--missed-semantic true|false] [--missed-min-similarity 0.3-0.95] [--json]
                                       Read/update telemetry, judge and retention settings in brain.json
   dreams status [--json]              Show dream config, queue, running/recent runs
-  dreams run [--session <id>] [--limit N] [--days N] [--all] [--archived] [--dry-run] [--json]
+  dreams run [--session <id>] [--limit N] [--days N] [--all] [--archived] [--full] [--dry-run] [--json]
              [--db <path>] [--model <provider/model#variant>] [--agent <id>] [--timeout N]
                                       Run dreams for missed memories + handoff checks;
+                                      --full mines the whole session history in chronological segments;
                                       proposals are queued as pending_review
   dreams cancel <id>                  Cancel a queued (not yet running) dream
   dreams config [--enabled true|false] [--idle-ms N] [--model <model#variant>] [--agent <id>]
@@ -448,8 +449,8 @@ async function cmdDoctor(): Promise<number> {
     const version = await schemaVersion(pool);
     checks.push({
       name: "schema",
-      ok: version >= 16,
-      detail: version >= 16 ? `version ${version}` : version >= 1 ? `version ${version} (expected 16; run: brain migrate)` : "not initialized (run: brain init)",
+      ok: version >= 17,
+      detail: version >= 17 ? `version ${version}` : version >= 1 ? `version ${version} (expected 17; run: brain migrate)` : "not initialized (run: brain init)",
     });
     const ext = await pool.query<{ extname: string; extversion: string }>(
       "SELECT extname, extversion FROM pg_extension WHERE extname IN ('vector', 'pg_trgm') ORDER BY extname",
@@ -3335,6 +3336,7 @@ async function cmdDreams(parsed: Parsed): Promise<number> {
       days: int(parsed.flags, "days"),
       all: bool(parsed.flags, "all"),
       archived: bool(parsed.flags, "archived"),
+      full: bool(parsed.flags, "full"),
       dryRun: bool(parsed.flags, "dry-run"),
       model: str(parsed.flags, "model"),
       agent: str(parsed.flags, "agent") ?? str(parsed.flags, "dreamer-agent"),

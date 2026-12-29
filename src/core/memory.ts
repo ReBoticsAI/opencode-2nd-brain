@@ -2461,10 +2461,18 @@ export async function contextBundle(
   const relatedItems: Item[] = [];
   const matchIds = matches.map((item) => item.id);
   if (matchIds.length > 0) {
-    const hops = await traverseMemoryGraph(pool, access, matchIds, {
-      maxDepth: depth,
-      maxRows: 120,
-    });
+    const hops = await (async () => {
+      try {
+        return await traverseMemoryGraph(pool, access, matchIds, {
+          maxDepth: depth,
+          maxRows: 120,
+        });
+      } catch {
+        // Graph projection/traversal failures must not break context recall;
+        // fall back to the lexical/semantic matches already found.
+        return [];
+      }
+    })();
     const matchIdSet = new Set(matchIds);
     const hopById = new Map<string, number>();
     for (const hop of hops) {

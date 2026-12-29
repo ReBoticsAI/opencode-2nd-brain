@@ -40,9 +40,11 @@ import { enqueueDreamCouncilRuns } from "./council.ts";
 import { autonomousCouncilActive } from "./council-alerts.ts";
 import { loadAccess, OWNER_AGENT_ID, type Access } from "./policy.ts";
 import {
+  buildFullSessionDigests,
   buildSessionDigest,
   MIN_DIGEST_CONTENT_CHARS,
   miningExclusionReason,
+  normalizeCandidateTitle,
   parseMiningCandidates,
   readMiningDigestData,
   readMiningSessions,
@@ -52,6 +54,7 @@ import {
 import {
   collapseWhitespace,
   redactSecrets,
+  sha256,
   summarizeText,
 } from "./text.ts";
 
@@ -253,6 +256,8 @@ export interface RunClaimedOptions {
   timeoutMs?: number;
   runner?: DreamPromptRunner;
   skipHandoff?: boolean;
+  /** Process the entire session history in chronological digest segments instead of one tail-weighted digest. */
+  full?: boolean;
   now?: Date;
   retryBackoffMs?: number;
 }
@@ -1180,11 +1185,18 @@ export async function runClaimedDream(
     }
     const snapshot = snapshotSession(db, session);
     watermark = snapshot.watermark;
-    const digest = buildSessionDigest(session, readMiningDigestData(db, session.id));
-    digestSha256 = digest.sha256;
-    digestChars = digest.chars;
+    const digestData = readMiningDigestData(db, session.id);
+    const fullPass = options.full === true || run.metadata?.full === true;
+    const digests = fullPass
+      ? buildFullSessionDigests(session, digestData)
+      : [buildSessionDigest(session, digestData)];
+    const firstDigest = digests[0];
+    digestSha256 = fullPass
+      ? sha256(digests.map((digest) => digest.sha256).join("\n"))
+      : firstDigest?.sha256 ?? "";
+    digestChars = digests.reduce((sum, digest) => sum + digest.chars, 0);
 
-    if (digest.chars < MIN_DIGEST_CONTENT_CHARS || !digest.firstUserPrompt) {
+    if (!firstDigest || digestChars < MIN_DIGEST_CONTENT_CHARS || !digests.some((digest) => digest.firstUserPrompt)) {
       return await finishSkippedDream(pool, run, {
         session,
         watermark,
@@ -1197,29 +1209,79 @@ export async function runClaimedDream(
       });
     }
 
-    const related = await relatedMemoryLines(pool, `${session.title} ${digest.firstUserPrompt}`);
+    const related = await relatedMemoryLines(pool, `${session.title} ${firstDigest.firstUserPrompt}`);
     const handoff = options.skipHandoff
       ? { needed: false, reason: "handoff check skipped", latestHandoffAt: null }
       : await checkHandoffNeeded(pool, session, snapshot.treeIds, snapshot.latestActivityMs);
-    const prompt = buildDreamPrompt({
-      digest: digest.text,
-      relatedMemory: related,
-      handoffNeeded: handoff.needed,
-    });
-    const runResult = await runner({
-      agent,
-      prompt,
-      title: `dream ${session.id}`,
-      model,
-      timeoutMs,
-      ...(session.directory ? { cwd: session.directory } : {}),
-    });
-    if (runResult.error && !runResult.answer) {
-      throw new BrainError("unavailable", runResult.error);
-    }
-    const parsed = parseDreamerResponse(runResult.answer);
     const owner = await loadAccess(pool, OWNER_AGENT_ID);
-    const saved = await saveDreamCandidates(pool, owner, session, parsed.candidates, run, {
+    const collectedCandidates: MiningCandidate[] = [];
+    const seenCandidateTitles = new Set<string>();
+    const extractedTitles: string[] = [];
+    let handoffProposal: DreamHandoffProposal | undefined;
+    const segmentMeta: Array<{ index: number; sha256: string; chars: number; candidates: number }> = [];
+    const totalTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    let hasTokens = false;
+    let totalCost = 0;
+    let hasCost = false;
+
+    for (let i = 0; i < digests.length; i += 1) {
+      const segment = digests[i];
+      const isLast = i === digests.length - 1;
+      const relatedForSegment =
+        extractedTitles.length === 0
+          ? related
+          : [
+              related,
+              "## New candidates already extracted in earlier segments (do not duplicate)",
+              ...extractedTitles.slice(-40).map((title) => `- [candidate] ${title}`),
+            ].join("\n");
+      const prompt = buildDreamPrompt({
+        digest: segment.text,
+        relatedMemory: relatedForSegment,
+        handoffNeeded: isLast && handoff.needed,
+      });
+      const segmentResult = await runner({
+        agent,
+        prompt,
+        title: digests.length > 1 ? `dream ${session.id} [${i + 1}/${digests.length}]` : `dream ${session.id}`,
+        model,
+        timeoutMs,
+        ...(session.directory ? { cwd: session.directory } : {}),
+      });
+      if (segmentResult.error && !segmentResult.answer) {
+        throw new BrainError("unavailable", segmentResult.error);
+      }
+      const parsed = parseDreamerResponse(segmentResult.answer);
+      let segmentCandidates = 0;
+      for (const candidate of parsed.candidates) {
+        const key = normalizeCandidateTitle(candidate.title);
+        if (!key || seenCandidateTitles.has(key)) continue;
+        seenCandidateTitles.add(key);
+        collectedCandidates.push(candidate);
+        extractedTitles.push(candidate.title);
+        segmentCandidates += 1;
+      }
+      if (isLast && parsed.handoff) handoffProposal = parsed.handoff;
+      if (segmentResult.tokens) {
+        hasTokens = true;
+        totalTokens.input += Number(segmentResult.tokens.input || 0);
+        totalTokens.output += Number(segmentResult.tokens.output || 0);
+        totalTokens.cacheRead += Number(segmentResult.tokens.cacheRead || 0);
+        totalTokens.cacheWrite += Number(segmentResult.tokens.cacheWrite || 0);
+      }
+      if (segmentResult.cost !== undefined && Number.isFinite(Number(segmentResult.cost))) {
+        hasCost = true;
+        totalCost += Number(segmentResult.cost);
+      }
+      segmentMeta.push({
+        index: i + 1,
+        sha256: segment.sha256,
+        chars: segment.chars,
+        candidates: segmentCandidates,
+      });
+    }
+
+    const saved = await saveDreamCandidates(pool, owner, session, collectedCandidates, run, {
       model,
       agent,
       digestSha256,
@@ -1227,14 +1289,14 @@ export async function runClaimedDream(
 
     let episodeId: string | null = null;
     let handoffTitle = "";
-    if (handoff.needed && parsed.handoff) {
+    if (handoff.needed && handoffProposal) {
       const dreamedAt = new Date().toISOString();
       const episode = await saveEpisode(
         pool,
         owner,
         {
-          title: parsed.handoff.title,
-          summary: parsed.handoff.summary,
+          title: handoffProposal.title,
+          summary: handoffProposal.summary,
           scope: "work",
           sessionId: session.id,
           directory: session.directory || null,
@@ -1251,6 +1313,7 @@ export async function runClaimedDream(
             digestSha256: digestSha256,
             dreamedAt,
             rationale: "Dream handoff proposal",
+            ...(fullPass ? { fullPass: true, segmentCount: digests.length } : {}),
           },
           forceReview: true,
           createdBy: "dreamer",
@@ -1258,7 +1321,7 @@ export async function runClaimedDream(
         session.id,
       );
       episodeId = episode.id;
-      handoffTitle = parsed.handoff.title;
+      handoffTitle = handoffProposal.title;
     }
 
     const durationMs = Date.now() - startedMs;
@@ -1276,8 +1339,11 @@ export async function runClaimedDream(
       dreamerAgent: agent,
       digestSha256,
       digestChars,
-      ...(runResult.tokens ? { tokens: runResult.tokens } : {}),
-      ...(runResult.cost !== undefined ? { cost: runResult.cost } : {}),
+      ...(fullPass || digests.length > 1
+        ? { fullPass, segmentCount: digests.length, segments: segmentMeta }
+        : {}),
+      ...(hasTokens ? { tokens: totalTokens } : {}),
+      ...(hasCost ? { cost: totalCost } : {}),
     };
     const updated = await pool.query<DreamRunRow>(
       `UPDATE dream_runs
@@ -1834,7 +1900,7 @@ export async function runDreamsNow(
         scheduledAt: now,
         allowDuplicate: true,
         model,
-        metadata: { source: trigger, requestedAt: now.toISOString() },
+        metadata: { source: trigger, requestedAt: now.toISOString(), ...(options.full ? { full: true } : {}) },
       });
       if (scheduled.run && (scheduled.reason === "created" || scheduled.reason === "updated")) {
         queuedRuns.push({ run: scheduled.run, snapshot });
@@ -1885,6 +1951,7 @@ export async function runDreamsNow(
       timeoutMs: options.timeoutMs,
       runner: options.runner,
       skipHandoff: options.skipHandoff,
+      full: options.full === true,
       now: options.now,
       retryBackoffMs: options.retryBackoffMs,
     });
