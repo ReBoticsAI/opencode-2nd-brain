@@ -10111,7 +10111,7 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
     assert.ok(judgeCalls.rows[0].count >= 2);
 
     // --- missed opportunity detection ---
-    const missedFirst = await runMissedOpportunitySweep(pool, { dbPath: dbC, limit: 20, telemetryConfig });
+    const missedFirst = await runMissedOpportunitySweep(pool, { dbPath: dbC, limit: 20, telemetryConfig, minStartedAt: new Date(0) });
     assert.ok(missedFirst.flagged >= 1, JSON.stringify(missedFirst));
     const missedRows = await pool.query<any>("SELECT * FROM memory_help_scores WHERE session_id = 'ses_ins_missed' AND turn_id LIKE 'missed:%'");
     assert.equal(missedRows.rows.length, 1);
@@ -10119,21 +10119,21 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
     assert.equal(missedRows.rows[0].source_id, "host-c");
     assert.ok(missedRows.rows[0].signals.promptExcerpt.includes("Orchid"));
     assert.ok(Array.isArray(missedRows.rows[0].signals.candidateRefs) && missedRows.rows[0].signals.candidateRefs.length > 0);
-    const missedAgain = await runMissedOpportunitySweep(pool, { dbPath: dbC, limit: 20, telemetryConfig });
+    const missedAgain = await runMissedOpportunitySweep(pool, { dbPath: dbC, limit: 20, telemetryConfig, minStartedAt: new Date(0) });
     assert.equal(missedAgain.flagged, 0);
     const missedCount = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM memory_help_scores WHERE session_id = 'ses_ins_missed'");
     assert.equal(missedCount.rows[0].count, 1);
 
     // --- semantic missed-opportunity detection ---
     const missedBase = Date.now() - 30_000;
-    const addNoRetrievalSession = (sessionId: string, userMsgId: string, prompt: string) => {
+    const addNoRetrievalSession = (sessionId: string, userMsgId: string, prompt: string, startedAt = missedBase) => {
       const ud = new DatabaseSync(dbC);
       try {
         ud.prepare("INSERT OR REPLACE INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run(
-          sessionId, null, "p3", "Semantic missed session", "C:/proj/ins-c", "build", JSON.stringify({ id: "m", providerID: "prov" }), "1", "succeeded", missedBase, missedBase + 5000, missedBase + 4000,
+          sessionId, null, "p3", "Semantic missed session", "C:/proj/ins-c", "build", JSON.stringify({ id: "m", providerID: "prov" }), "1", "succeeded", startedAt, startedAt + 5000, startedAt + 4000,
         );
-        ud.prepare("INSERT OR REPLACE INTO session_message VALUES (?,?,?,?,?)").run(userMsgId, sessionId, "user", missedBase + 1000, JSON.stringify({ time: { created: missedBase + 1000 }, text: prompt }));
-        ud.prepare("INSERT OR REPLACE INTO session_message VALUES (?,?,?,?,?)").run(`${userMsgId}_a`, sessionId, "assistant", missedBase + 2000, JSON.stringify({ time: { created: missedBase + 2000 }, agent: "build", text: "I did not check memory." }));
+        ud.prepare("INSERT OR REPLACE INTO session_message VALUES (?,?,?,?,?)").run(userMsgId, sessionId, "user", startedAt + 1000, JSON.stringify({ time: { created: startedAt + 1000 }, text: prompt }));
+        ud.prepare("INSERT OR REPLACE INTO session_message VALUES (?,?,?,?,?)").run(`${userMsgId}_a`, sessionId, "assistant", startedAt + 2000, JSON.stringify({ time: { created: startedAt + 2000 }, agent: "build", text: "I did not check memory." }));
       } finally {
         ud.close();
       }
@@ -10144,6 +10144,7 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
       dbPath: dbC,
       limit: 20,
       telemetryConfig: { ...telemetryConfig, missedOpportunity: { semantic: false, minSimilarity: 0.58 } },
+      minStartedAt: new Date(0),
     });
     const semOffRow = await pool.query<any>("SELECT * FROM memory_help_scores WHERE session_id = 'ses_ins_sem_off'");
     assert.equal(semOffRow.rows.length, 1);
@@ -10159,6 +10160,7 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
       dbPath: dbC,
       limit: 20,
       telemetryConfig: { ...telemetryConfig, missedOpportunity: { semantic: true, minSimilarity: 0.58 } },
+      minStartedAt: new Date(0),
       embedder: async () => vec,
     });
     assert.ok(missedSemantic.flagged >= 1, JSON.stringify(missedSemantic));
@@ -10195,6 +10197,43 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
     assert.equal(impact.telemetry.retentionDays, 0);
     assert.equal(impact.telemetry.autoSync, true);
 
+    // --- sessions started before schema v16 instrumentation are not flagged as missed ---
+    const appliedAt = new Date(
+      (
+        await pool.query<{ applied_at: Date }>(
+          "SELECT applied_at FROM schema_migrations WHERE version >= 16 ORDER BY version ASC LIMIT 1",
+        )
+      ).rows[0].applied_at,
+    ).getTime();
+    addNoRetrievalSession(
+      "ses_ins_precutoff",
+      "m_precutoff_u",
+      "Orchid deployment strategy quarterly planning pre-instrumentation question",
+      appliedAt - 10_000,
+    );
+    await syncTelemetry(pool, { opencodeDbPath: dbC, sourceId: "host-c", trigger: "manual", force: true });
+    await runMissedOpportunitySweep(pool, {
+      dbPath: dbC,
+      limit: 50,
+      telemetryConfig: { ...telemetryConfig, missedOpportunity: { semantic: false, minSimilarity: 0.58 } },
+    });
+    const preCutoffRows = await pool.query<{ count: number }>(
+      "SELECT count(*)::int AS count FROM memory_help_scores WHERE session_id = 'ses_ins_precutoff'",
+    );
+    assert.equal(preCutoffRows.rows[0].count, 0);
+    const explicitCutoff = await runMissedOpportunitySweep(pool, {
+      dbPath: dbC,
+      limit: 50,
+      telemetryConfig: { ...telemetryConfig, missedOpportunity: { semantic: false, minSimilarity: 0.58 } },
+      minStartedAt: new Date(0),
+    });
+    assert.ok(explicitCutoff.evaluated >= 1, JSON.stringify(explicitCutoff));
+    const preCutoffScored = await pool.query<any>(
+      "SELECT outcome FROM memory_help_scores WHERE session_id = 'ses_ins_precutoff'",
+    );
+    assert.equal(preCutoffScored.rows.length, 1);
+    assert.equal(preCutoffScored.rows[0].outcome, "missed_opportunity");
+
     // --- retention option: default forever (0) keeps old rows; positive N prunes only observability ---
     const oldEvent = await pool.query<{ id: string }>(
       `INSERT INTO memory_retrieval_events (source_id, session_id, agent, tool, query, created_at)
@@ -10209,13 +10248,13 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
       retentionDays: 0,
       judge: { ...telemetryConfig.judge, enabled: false },
     };
-    await runInsightsMaintenance(pool, { telemetryConfig: keepConfig, dbPath: dbC, scoreLimit: 1, missedLimit: 1 });
+    await runInsightsMaintenance(pool, { telemetryConfig: keepConfig, dbPath: dbC, scoreLimit: 1, missedLimit: 1, minStartedAt: new Date(0) });
     assert.equal(
       (await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM memory_retrieval_events WHERE id = $1", [oldEvent.rows[0].id])).rows[0].count,
       1,
     );
     const pruneConfig = { ...keepConfig, retentionDays: 7 };
-    const pruned = await runInsightsMaintenance(pool, { telemetryConfig: pruneConfig, dbPath: dbC, scoreLimit: 1, missedLimit: 1 });
+    const pruned = await runInsightsMaintenance(pool, { telemetryConfig: pruneConfig, dbPath: dbC, scoreLimit: 1, missedLimit: 1, minStartedAt: new Date(0) });
     assert.ok(Number(pruned.pruned.retrievalEvents || 0) >= 1);
     assert.equal(
       (await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM memory_retrieval_events WHERE id = $1", [oldEvent.rows[0].id])).rows[0].count,

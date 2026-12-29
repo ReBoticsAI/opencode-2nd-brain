@@ -1,6 +1,6 @@
 {
   "name": "opencode-2nd-brain",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Persistent, scoped memory for OpenCode with pgGraph, governed ontology, Dreams, and an autonomous review Council.",
   "license": "MIT",
   "type": "module",

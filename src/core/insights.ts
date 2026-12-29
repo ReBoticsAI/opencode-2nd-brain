@@ -1389,6 +1389,12 @@ export interface MissedSweepOptions {
   days?: number;
   limit?: number;
   telemetryConfig?: TelemetryConfig;
+  /**
+   * Only evaluate sessions started at/after this time. Defaults to the schema v16
+   * migration time so pre-instrumentation sessions are never flagged as missed.
+   * Pass null (or an explicit epoch) to disable the cutoff.
+   */
+  minStartedAt?: Date | string | null;
   /** Test hook / custom embedding provider; production uses embedQuery with the active embeddings config. */
   embedder?: (query: string, context: { agent: string; sessionId: string }) => Promise<number[] | null>;
 }
@@ -1402,6 +1408,21 @@ export async function runMissedOpportunitySweep(
   if (!telemetry.enabled) return out;
   const days = Math.max(1, Math.min(365, Math.floor(options.days ?? 14)));
   const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 25)));
+  let minStartedAt: Date | string | null;
+  if (options.minStartedAt === undefined) {
+    const migration = await pool.query<{ applied_at: Date }>(
+      "SELECT applied_at FROM schema_migrations WHERE version >= 16 ORDER BY version ASC LIMIT 1",
+    );
+    minStartedAt = migration.rows[0]?.applied_at ?? null;
+  } else {
+    minStartedAt = options.minStartedAt;
+  }
+  const sweepParams: unknown[] = [days, limit];
+  let cutoffSql = "";
+  if (minStartedAt !== null && minStartedAt !== "") {
+    sweepParams.push(minStartedAt);
+    cutoffSql = `AND ts.started_at >= $${sweepParams.length}::timestamptz`;
+  }
   const sessions = await pool.query<any>(
     `SELECT ts.session_id, ts.agent, ts.source_id, ts.directory, ts.started_at
        FROM telemetry_sessions ts
@@ -1409,6 +1430,7 @@ export async function runMissedOpportunitySweep(
         AND ts.agent <> ''
         AND ${internalAgentSql("ts")}
         AND ts.started_at >= now() - ($1::int * interval '1 day')
+        ${cutoffSql}
         AND NOT EXISTS (SELECT 1 FROM memory_retrieval_events e WHERE e.session_id = ts.session_id)
         AND NOT EXISTS (
           SELECT 1 FROM memory_help_scores s
@@ -1416,7 +1438,7 @@ export async function runMissedOpportunitySweep(
         )
       ORDER BY ts.started_at DESC
       LIMIT $2`,
-    [days, limit],
+    sweepParams,
   );
   for (const session of sessions.rows) {
     const sessionId = String(session.session_id);
@@ -1596,6 +1618,7 @@ export interface InsightsMaintenanceOptions {
   scoreLimit?: number;
   judgeLimit?: number;
   missedLimit?: number;
+  minStartedAt?: Date | string | null;
 }
 
 export async function runInsightsMaintenance(
@@ -1650,6 +1673,7 @@ export async function runInsightsMaintenance(
       dbPath: options.dbPath,
       limit: options.missedLimit,
       telemetryConfig: telemetry,
+      minStartedAt: options.minStartedAt,
     });
   } catch {
     // best effort
