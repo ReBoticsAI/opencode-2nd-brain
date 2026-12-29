@@ -2395,6 +2395,54 @@ test("dreams: full-session mining covers long histories across chronological seg
   }
 });
 
+test("dreams: compaction checkpoint enqueues immediate capture before context compaction", async () => {
+  const nowMs = Date.now();
+  const fixtureId = `ses_dream_compact_${nowMs}`;
+  const fixture = createDreamFixture([
+    {
+      id: fixtureId,
+      title: "Compaction checkpoint fixture",
+      updatedMs: nowMs - 60_000,
+      users: ["We decided to use OIDC trusted publishing for npm releases instead of long-lived tokens."],
+      assistants: ["Recorded: use npm Trusted Publishing with GitHub OIDC; workflow release.yml publishes on v* tags."],
+    },
+  ]);
+  try {
+    await pool.query("DELETE FROM dream_runs WHERE session_id = $1", [fixtureId]);
+    const cfg: DreamsConfig = { ...DEFAULT_DREAMS_CONFIG, enabled: true, idleMs: 600_000, model: "test/model#low" };
+    const queued = await enqueueIdleDream(pool, fixtureId, {
+      config: cfg,
+      opencodeDbPath: fixture.dbPath,
+      now: new Date(nowMs),
+      source: "compaction",
+    });
+    assert.ok(queued);
+    assert.equal(queued.trigger, "idle");
+    assert.equal(queued.status, "queued");
+    assert.equal(queued.metadata.source, "compaction");
+    assert.equal(queued.metadata.compactionCheckpoint, true);
+    assert.ok(new Date(queued.scheduledAt).getTime() <= nowMs + 1000, "compaction checkpoint must be due immediately");
+    await cancelQueuedDreams(pool, fixtureId);
+    fixture.addActivity(fixtureId, {
+      updatedMs: nowMs - 30_000,
+      user: "Idle delay check after new activity.",
+      assistant: "Acknowledged.",
+    });
+    const idle = await enqueueIdleDream(pool, fixtureId, {
+      config: cfg,
+      opencodeDbPath: fixture.dbPath,
+      now: new Date(nowMs),
+      source: "idle",
+    });
+    assert.ok(idle);
+    assert.equal(idle.metadata.source, "idle");
+    assert.ok(new Date(idle.scheduledAt).getTime() >= nowMs + cfg.idleMs - 1000, "normal idle dream keeps idle delay");
+    await cancelQueuedDreams(pool, fixtureId);
+  } finally {
+    fixture.close();
+  }
+});
+
 test("dreams: scheduler catch-up, transient retry, manual dispatch while disabled and cancel", async () => {
   const nowMs = Date.now();
   const fixture = createDreamFixture([

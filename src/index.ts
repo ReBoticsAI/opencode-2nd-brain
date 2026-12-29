@@ -1049,9 +1049,16 @@ export default Plugin.define({
       }
     });
 
-    // Preserve Second Brain context across compaction summaries.
+    // Preserve Second Brain context across compaction summaries and checkpoint
+    // a dream/capture before long-session context is compacted.
     await ctx.session.hook("compaction", async (event) => {
       try {
+        const sessionID = String(event.sessionID ?? "");
+        if (sessionID) {
+          await enqueueIdleDream(getPool(), sessionID, { source: "compaction" }).catch((error) => {
+            warnHook(error);
+          });
+        }
         const agentId = String(event.agent ?? "");
         if (!agentId) return;
         const alreadyInjected = event.system?.some(

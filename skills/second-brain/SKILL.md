@@ -65,7 +65,7 @@ If a project has a legacy repo memory file (for example `.opencode/memory/MEMORY
 
 1. **Recall first.** For any non-trivial task, call `tools.brain.context` on the project/topic or `tools.brain.search` first. If nothing matches, try simpler keywords or `tools.brain.recent`; for a genuinely new project, say memory is empty and save a project item plus handoff once. Read full items with `tools.brain.get` only when needed.
 2. **Cite ids.** When memory informs an answer or decision, mention the item id (or short form) so the user can verify and correct it.
-3. **Save durable knowledge, not chatter, data or code.** Use the boundary above. Prefer pointers over copies.
+3. **Save durable knowledge, not chatter, data or code.** Use the boundary above. Prefer pointers over copies. Before your final answer on substantial work, call `tools.brain.remember` for durable decisions with rationale, workflow/config/service changes (including external state not captured in the repo), lessons and verified outcomes ? don't leave this to Dreams.
 4. **Answerability first.** For factual questions about remembered projects/people/metrics, call `tools.brain.answerable` before answering. If `Answerable: NO`, say memory has insufficient coverage and name missing terms if helpful; do not guess. If YES, answer from top hits, cite ids, and mention gaps.
 5. **Verification.** Items/pages marked `verified` were certified by the owner and should be preferred when sources conflict. Council approval sets `council_verified` only; it is not owner verification and remains non-independent evidence. You cannot certify; owner verification is explicit (`brain verify <id|slug>`).
 6. **Aliases.** Store alternate names/spellings/synonyms via `aliases` so future recall works for the user's phrasing, not just the original title.
@@ -77,7 +77,7 @@ If a project has a legacy repo memory file (for example `.opencode/memory/MEMORY
    - Never attempt to bypass scopes or probe for hidden data.
 8. **No secrets.** Never store passwords, API keys, tokens or recovery codes. Store where the secret lives instead ("in Bitwarden under X").
 9. **Correct, don't duplicate.** Use `tools.brain.revise` for changes and `tools.brain.retract` for wrong/obsolete items; prefer `contradicts` edges when two sources disagree.
-10. **Handoff at the end of substantial work.** Save a short `tools.brain.handoff` into the project's scope: what was done, decisions, open threads and next step, plus pointers to details.
+10. **Handoff and remember at the end of substantial work.** Save a short `tools.brain.handoff` into the project's scope for continuity, AND call `tools.brain.remember` for the durable decision/lesson/configuration facts. A handoff alone is not searchable durable memory; do not let either live only in the transcript.
 
 ## Observability and feedback
 

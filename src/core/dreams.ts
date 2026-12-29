@@ -942,17 +942,20 @@ export async function enqueueIdleDream(
     opencodeDbPath?: string;
     now?: Date;
     scheduledAt?: Date;
+    /** "compaction" fast-tracks a checkpoint before context compaction instead of waiting idleMs. */
+    source?: "idle" | "compaction";
   } = {},
 ): Promise<DreamRun | null> {
   const cfg = options.config ?? loadConfig().dreams;
   if (!cfg.enabled) return null;
   const now = options.now ?? new Date();
+  const source = options.source ?? "idle";
   const opened = readSessionSnapshots(options.opencodeDbPath);
   try {
     const snapshot = opened.snapshots.find((item) => item.session.id === sessionId);
     if (!snapshot) return null;
     if (miningExclusionReason(snapshot.session)) return null;
-    const scheduledAt = options.scheduledAt ?? new Date(now.getTime() + cfg.idleMs);
+    const scheduledAt = options.scheduledAt ?? new Date(now.getTime() + (source === "compaction" ? 0 : cfg.idleMs));
     const scheduled = await scheduleDreamRun(pool, {
       session: snapshot.session,
       watermark: snapshot.watermark,
@@ -960,7 +963,11 @@ export async function enqueueIdleDream(
       scheduledAt,
       allowDuplicate: false,
       model: cfg.model,
-      metadata: { source: "idle", idleMs: cfg.idleMs },
+      metadata: {
+        source,
+        idleMs: source === "compaction" ? 0 : cfg.idleMs,
+        ...(source === "compaction" ? { compactionCheckpoint: true } : {}),
+      },
     });
     return scheduled.run;
   } finally {
