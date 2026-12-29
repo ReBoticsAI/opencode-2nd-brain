@@ -72,7 +72,7 @@ Based on the public documentation above, these are the capabilities that are uni
 ### Where other projects are ahead
 
 - **Install friction:** Mind, opencode-mem, claude-mem, agentmemory, Basic Memory, and Mem0's library mode do not require Docker or a PostgreSQL server. Second Brain does.
-- **Cross-agent reach:** Mind, claude-mem, agentmemory, Mem0, and Basic Memory work across many agents via MCP, SDKs, or hooks. Second Brain 0.2.4 is intentionally OpenCode-native and does not ship an MCP server.
+- **Cross-agent reach:** Mind, claude-mem, agentmemory, Mem0, and Basic Memory work across many agents via MCP, SDKs, or hooks. Second Brain 0.2.5 is intentionally OpenCode-native and does not ship an MCP server.
 - **Communities and benchmarks:** claude-mem, Mem0, and agentmemory have much larger communities; several projects publish benchmark numbers or polished comparisons. Second Brain ships a deterministic eval harness and answer-lift runner, but does not yet publish a public benchmark leaderboard.
 - **Plain-file ownership:** Basic Memory is Markdown-first, and Mind/opencode-mem offer optional Markdown vaults/autosync. Second Brain's primary store is PostgreSQL; pages can be exported to Markdown, but the database is the source of truth.
 - **Hosted/cloud convenience:** Mem0 Platform, claude-mem Cloud Sync, and Basic Memory Cloud offer managed sync. Second Brain is self-hosted on your machine by design.

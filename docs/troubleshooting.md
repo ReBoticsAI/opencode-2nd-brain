@@ -172,4 +172,4 @@ Normal Dreams digests are bounded and sample across the whole session, but a ver
 brain dreams run --session <sessionId> --full
 ```
 
-Full mode runs the dreamer over chronological segments of the redacted session and dedupes candidates; results appear in Review/Council like any other dream. Candidates remain pending/reviewable until approved. If pgGraph graph tools fail with a `weight sync` error on schema <17, run `brain migrate` (schema 17 re-registers the memory edge without the incompatible numeric weight column and rebuilds the graph projection).
+Full mode runs the dreamer over chronological segments of the redacted session and dedupes candidates; results appear in Review/Council like any other dream. Candidates remain pending/reviewable until approved. Completed runs record a `coveredThroughMs` cursor so later automatic dreams only process newer entries; use `--all` (or an explicit manual run) to deliberately re-mine already covered history. If pgGraph graph tools fail with a `weight sync` error on schema <17, run `brain migrate` (schema 17 re-registers the memory edge without the incompatible numeric weight column and rebuilds the graph projection).

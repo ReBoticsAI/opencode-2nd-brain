@@ -2344,6 +2344,52 @@ test("dreams: full-session mining covers long histories across chronological seg
     assert.equal(row.rows[0].metadata.segments.length, row.rows[0].metadata.segmentCount);
     assert.equal(row.rows[0].metadata.tokens.input, 10 * prompts.length);
     assert.equal(row.rows[0].metadata.tokens.output, 5 * prompts.length);
+    const firstCursor = Number(row.rows[0].metadata.coveredThroughMs);
+    assert.ok(Number.isFinite(firstCursor) && firstCursor > 0);
+
+    // Incremental follow-up: after full coverage, a new idle dream only mines entries after the cursor.
+    fixture.addActivity(fixtureId, {
+      updatedMs: nowMs - 30_000,
+      user: "Incremental prompt marker NEW",
+      assistant: "Incremental answer marker NEW",
+    });
+    const incrementalPrompts: string[] = [];
+    const incrementalRunner: DreamPromptRunner = async (input) => {
+      incrementalPrompts.push(input.prompt);
+      return {
+        answer: JSON.stringify({
+          candidates: [
+            {
+              kind: "fact",
+              title: `Incremental fact ${nowMs}`,
+              body: "New incremental detail mined after the cursor.",
+              scope: "work",
+              sensitivity: 1,
+              confidence: 0.9,
+              importance: 3,
+              reason: "New activity after the previous dream cursor.",
+            },
+          ],
+          handoff: null,
+        }),
+      };
+    };
+    const incremental = await runDreamsNow(pool, {
+      config: { ...DEFAULT_DREAMS_CONFIG, enabled: true, model: "test/model#low" },
+      opencodeDbPath: fixture.dbPath,
+      sessionId: fixtureId,
+      runner: incrementalRunner,
+      model: "test/model#low",
+    });
+    assert.equal(incrementalPrompts.length, 1);
+    assert.match(incrementalPrompts[0], /Incremental prompt marker NEW/);
+    assert.doesNotMatch(incrementalPrompts[0], /Early segment marker U0/);
+    assert.equal(incremental.candidatesCreated, 1);
+    const incrementalRow = await pool.query<{ metadata: Record<string, any> }>(
+      "SELECT metadata FROM dream_runs WHERE id = $1",
+      [incremental.results[0].runId],
+    );
+    assert.ok(Number(incrementalRow.rows[0].metadata.coveredThroughMs) > firstCursor);
   } finally {
     fixture.close();
   }

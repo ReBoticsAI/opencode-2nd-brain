@@ -49,6 +49,7 @@ import {
   readMiningDigestData,
   readMiningSessions,
   type MiningCandidate,
+  type MiningDigestData,
   type MiningSessionInfo,
 } from "./mining.ts";
 import {
@@ -258,6 +259,8 @@ export interface RunClaimedOptions {
   skipHandoff?: boolean;
   /** Process the entire session history in chronological digest segments instead of one tail-weighted digest. */
   full?: boolean;
+  /** Explicit rescan (--all): ignore the previous dream coverage cursor and re-mine the full history. */
+  remineAll?: boolean;
   now?: Date;
   retryBackoffMs?: number;
 }
@@ -496,6 +499,35 @@ function relatedMemoryLines(pool: Pool, query: string): Promise<string> {
       );
     return lines.length > 0 ? lines.join("\n") : "(none)";
   })();
+}
+
+async function latestCoveredThroughMs(pool: Pool, sessionId: string): Promise<number | null> {
+  const result = await pool.query<{ covered: string | null }>(
+    `SELECT metadata->>'coveredThroughMs' AS covered
+       FROM dream_runs
+      WHERE session_id = $1
+        AND status IN ('needs_review', 'no_candidates', 'succeeded')
+        AND metadata ? 'coveredThroughMs'
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1`,
+    [sessionId],
+  );
+  const value = Number(result.rows[0]?.covered);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/**
+ * Incremental dreaming: once a completed run has covered through a timestamp,
+ * only consider entries newer than that cursor. Older history is not re-mined.
+ */
+function digestDataSinceCursor(data: MiningDigestData, cursorMs: number | null): MiningDigestData {
+  if (cursorMs === null || !Array.isArray(data.entries)) return data;
+  const entries = data.entries.filter((entry) => entry.timeMs > cursorMs);
+  return {
+    users: entries.filter((entry) => entry.role === "user").map((entry) => entry.text),
+    assistants: entries.filter((entry) => entry.role === "assistant").map((entry) => entry.text),
+    entries,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1185,8 +1217,13 @@ export async function runClaimedDream(
     }
     const snapshot = snapshotSession(db, session);
     watermark = snapshot.watermark;
-    const digestData = readMiningDigestData(db, session.id);
+    const rawDigestData = readMiningDigestData(db, session.id);
     const fullPass = options.full === true || run.metadata?.full === true;
+    // Automatic dreams resume from the last covered timestamp. Explicit manual runs
+    // or --all rescans intentionally re-mine from the beginning.
+    const useCursor = options.remineAll !== true && run.trigger !== "manual";
+    const cursorMs = useCursor ? await latestCoveredThroughMs(pool, session.id) : null;
+    const digestData = digestDataSinceCursor(rawDigestData, cursorMs);
     const digests = fullPass
       ? buildFullSessionDigests(session, digestData)
       : [buildSessionDigest(session, digestData)];
@@ -1324,6 +1361,16 @@ export async function runClaimedDream(
       handoffTitle = handoffProposal.title;
     }
 
+    let coveredThroughMs: number | undefined;
+    if (fullPass) {
+      const coveredValues = digests
+        .map((digest) => digest.coveredThroughMs)
+        .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+      if (coveredValues.length > 0) coveredThroughMs = Math.max(...coveredValues);
+    } else if (firstDigest.complete && typeof firstDigest.coveredThroughMs === "number") {
+      coveredThroughMs = firstDigest.coveredThroughMs;
+    }
+
     const durationMs = Date.now() - startedMs;
     const status: DreamStatus =
       saved.itemIds.length > 0 || episodeId ? "needs_review" : "no_candidates";
@@ -1339,6 +1386,7 @@ export async function runClaimedDream(
       dreamerAgent: agent,
       digestSha256,
       digestChars,
+      ...(coveredThroughMs !== undefined ? { coveredThroughMs } : {}),
       ...(fullPass || digests.length > 1
         ? { fullPass, segmentCount: digests.length, segments: segmentMeta }
         : {}),
@@ -1952,6 +2000,7 @@ export async function runDreamsNow(
       runner: options.runner,
       skipHandoff: options.skipHandoff,
       full: options.full === true,
+      remineAll: options.all === true,
       now: options.now,
       retryBackoffMs: options.retryBackoffMs,
     });
