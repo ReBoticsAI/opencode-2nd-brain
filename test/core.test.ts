@@ -10114,6 +10114,51 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
     const missedCount = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM memory_help_scores WHERE session_id = 'ses_ins_missed'");
     assert.equal(missedCount.rows[0].count, 1);
 
+    // --- semantic missed-opportunity detection ---
+    const missedBase = Date.now() - 30_000;
+    const addNoRetrievalSession = (sessionId: string, userMsgId: string, prompt: string) => {
+      const ud = new DatabaseSync(dbC);
+      try {
+        ud.prepare("INSERT OR REPLACE INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run(
+          sessionId, null, "p3", "Semantic missed session", "C:/proj/ins-c", "build", JSON.stringify({ id: "m", providerID: "prov" }), "1", "succeeded", missedBase, missedBase + 5000, missedBase + 4000,
+        );
+        ud.prepare("INSERT OR REPLACE INTO session_message VALUES (?,?,?,?,?)").run(userMsgId, sessionId, "user", missedBase + 1000, JSON.stringify({ time: { created: missedBase + 1000 }, text: prompt }));
+        ud.prepare("INSERT OR REPLACE INTO session_message VALUES (?,?,?,?,?)").run(`${userMsgId}_a`, sessionId, "assistant", missedBase + 2000, JSON.stringify({ time: { created: missedBase + 2000 }, agent: "build", text: "I did not check memory." }));
+      } finally {
+        ud.close();
+      }
+    };
+    addNoRetrievalSession("ses_ins_sem_off", "m_sem_off_u", "When should we release the botanical product?");
+    await syncTelemetry(pool, { opencodeDbPath: dbC, sourceId: "host-c", trigger: "manual", force: true });
+    await runMissedOpportunitySweep(pool, {
+      dbPath: dbC,
+      limit: 20,
+      telemetryConfig: { ...telemetryConfig, missedOpportunity: { semantic: false, minSimilarity: 0.58 } },
+    });
+    const semOffRow = await pool.query<any>("SELECT * FROM memory_help_scores WHERE session_id = 'ses_ins_sem_off'");
+    assert.equal(semOffRow.rows.length, 1);
+    assert.equal(semOffRow.rows[0].outcome, "no_retrieval");
+    assert.equal(semOffRow.rows[0].signals.matchMethod, "none");
+
+    const vec = Array(1024).fill(0);
+    vec[0] = 1;
+    await pool.query("UPDATE chunks SET embedding = $1::vector WHERE owner_id = $2", [`[${vec.join(",")}]`, itemId]);
+    addNoRetrievalSession("ses_ins_sem_on", "m_sem_on_u", "When should we launch the blossom product?");
+    await syncTelemetry(pool, { opencodeDbPath: dbC, sourceId: "host-c", trigger: "manual", force: true });
+    const missedSemantic = await runMissedOpportunitySweep(pool, {
+      dbPath: dbC,
+      limit: 20,
+      telemetryConfig: { ...telemetryConfig, missedOpportunity: { semantic: true, minSimilarity: 0.58 } },
+      embedder: async () => vec,
+    });
+    assert.ok(missedSemantic.flagged >= 1, JSON.stringify(missedSemantic));
+    const semOnRow = await pool.query<any>("SELECT * FROM memory_help_scores WHERE session_id = 'ses_ins_sem_on'");
+    assert.equal(semOnRow.rows.length, 1);
+    assert.equal(semOnRow.rows[0].outcome, "missed_opportunity");
+    assert.equal(semOnRow.rows[0].signals.matchMethod, "semantic");
+    assert.equal(semOnRow.rows[0].signals.semanticUsed, true);
+    assert.ok(semOnRow.rows[0].signals.candidateRefs.some((r: any) => r.id === itemId));
+
     // --- owner feedback + impact report ---
     const fb = await recordInsightFeedback(pool, {
       sessionId: "ses_ins_score",
@@ -10126,14 +10171,14 @@ test("v16 insights: multi-source telemetry, scoring, judge queue, missed opportu
     assert.ok(sessionDetail.feedback.length >= 1);
     const impact = (await getMemoryImpact(pool, { days: 30, sourceId: "host-c", minSample: 1 })) as any;
     assert.ok(impact.score !== null, JSON.stringify(impact));
-    assert.equal(impact.activeSessions, 3);
+    assert.equal(impact.activeSessions, 5);
     assert.equal(impact.components.turnsWithHits, 2);
     assert.equal(impact.components.helpTurns, 1);
     assert.equal(impact.components.helpRate, 0.5);
     assert.equal(impact.judge.judged, 2);
     assert.equal(impact.judge.misledCount, 1);
     assert.equal(impact.judge.helpRate, 0.5);
-    assert.equal(impact.missedOpportunity.sessions, 1);
+    assert.equal(impact.missedOpportunity.sessions, 2);
     assert.equal(impact.feedback.helped, 1);
     assert.ok(impact.recentSessions.length >= 3);
     assert.ok(impact.telemetry.judge.model === "opencode-go/deepseek-v4.1-flash");

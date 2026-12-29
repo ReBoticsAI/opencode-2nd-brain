@@ -156,7 +156,7 @@ Every judge call is visible under `brain telemetry calls --days 7 --group-by fea
 
 ### Missed opportunities look noisy
 
-Lexical/trigram matching is a suggestion, not proof; review `brain telemetry miss --days 7` candidate refs. Tighten prompts/AGENTS/skills when the same agents repeatedly skip memory, or add eval cases for recurring failures. Missed-opportunity rows are owner-only and idempotent per session/first message.
+Lexical/trigram + semantic matching is a suggestion, not proof; review `brain telemetry miss --days 7` candidate refs. Semantic matching uses the active embedding provider (`telemetry.missedOpportunity.semantic=true` by default, threshold 0.58; tune with `brain telemetry config --missed-min-similarity 0.65` or disable with `--missed-semantic false`). If embeddings are unavailable or stale, lexical matches remain. Tighten prompts/AGENTS/skills when the same agents repeatedly skip memory, or add eval cases for recurring failures. Missed-opportunity rows are owner-only and idempotent per session/first message.
 
 ### Retention: where did my insight rows go?
 

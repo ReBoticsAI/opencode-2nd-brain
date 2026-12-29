@@ -23,6 +23,7 @@ Environment variables that override file settings (see `src/core/config.ts` for 
 - `BRAIN_OPENCODE_DB` or `XDG_DATA_HOME` (read-only OpenCode SQLite DB location used for telemetry, Dreams mining, and OpenCode Go credentials; default `${XDG_DATA_HOME:-~/.local/share}/opencode/opencode.db`).
 - `BRAIN_TELEMETRY_ENABLED`, `BRAIN_TELEMETRY_AUTO_SYNC`, `BRAIN_TELEMETRY_SYNC_ON_STARTUP`, `BRAIN_TELEMETRY_SYNC_INTERVAL_MS`, `BRAIN_TELEMETRY_IDLE_SYNC_DELAY_MS`, `BRAIN_TELEMETRY_MIN_IDLE_GAP_MS`, `BRAIN_TELEMETRY_SOURCE_ID`, `BRAIN_TELEMETRY_RETENTION_DAYS`.
 - `BRAIN_INSIGHT_JUDGE_ENABLED`, `BRAIN_INSIGHT_JUDGE_MODEL`, `BRAIN_INSIGHT_JUDGE_AGENT`, `BRAIN_INSIGHT_JUDGE_MODE`, `BRAIN_INSIGHT_JUDGE_TIMEOUT_MS`, `BRAIN_INSIGHT_JUDGE_MAX_CALLS_PER_DAY`, `BRAIN_INSIGHT_JUDGE_MAX_SENSITIVITY`, `BRAIN_INSIGHT_JUDGE_EXCLUDE_SCOPES`.
+- `BRAIN_INSIGHTS_MISSED_SEMANTIC`, `BRAIN_INSIGHTS_MISSED_MIN_SIMILARITY`.
 
 ### `brain.json` shape
 
@@ -75,6 +76,10 @@ The embedding vector dimension is fixed at **1024** in the database schema. Ever
       "maxCallsPerDay": 200,
       "maxSensitivity": 4,
       "excludeScopes": []
+    },
+    "missedOpportunity": {
+      "semantic": true,
+      "minSimilarity": 0.58
     }
   }
 }
@@ -84,6 +89,7 @@ The embedding vector dimension is fixed at **1024** in the database schema. Ever
 - **Insights scoring**: retrieval events come from brain retrieval tools; deterministic signals are computed locally (citations by id/short id/slug/title, content overlap excluding prompt terms, follow-up tool use). Turns are classified `helped`, `retrieved_unused`, `no_hits`, `error`, plus `misled` from the judge and `missed_opportunity` from missed sweep.
 - **LLM judge**: enabled by default, model `opencode-go/deepseek-v4.1-flash` at default effort (no `#variant`). Runs asynchronously through the hidden `memory-judge` agent; input is bounded and redacted (question/answer excerpts + top refs); every call recorded in `model_calls` feature `insight_judge`. `mode` is `all` (default) or `ambiguous`; `maxCallsPerDay` (default 200, 0 unlimited), `maxSensitivity` (default 4, privacy-off like Council) and `excludeScopes` restrict what is sent. Judge failures fall back to deterministic scoring. Disable with `judge.enabled=false` or `brain telemetry config --judge-enabled false`.
 - **Retention**: `retentionDays` defaults to `0` = **keep forever**. When you set a positive number, only observability rows older than N days are pruned (`memory_retrieval_events`, `memory_help_scores`, feedback, sync runs); memory items/pages/sources/ontology/Council history are untouched.
+- **Missed opportunities**: for sessions with zero retrievals, the first user prompt is matched against the session agent's readable memories using lexical/trigram rules plus semantic vector search when `missedOpportunity.semantic=true` (default; one embedding query per no-retrieval session, recorded in `model_calls` feature `insight_missed_opportunity`; requires active embedding state matching `memory_chunks`). `minSimilarity` defaults to 0.58 (clamp 0.3-0.95). Semantic failures fall back to lexical matches; disable with `brain telemetry config --missed-semantic false`.
 - **Owner feedback**: `brain telemetry feedback <sessionId> helped|not_helped [--turn id] [--note text]` or the GUI Analytics panel buttons; used for calibration and agreement metrics.
 - **Score**: Memory Help Score = `round(100 * (0.60*helpRate + 0.25*retrievalSuccessRate + 0.15*adoptionRate))`, using judge verdict when available and deterministic otherwise; sample-size warnings below 3 sessions/turns. Use `brain telemetry impact` / GUI Analytics to inspect; use `brain eval-lift` for causal A/B validation.
 

@@ -420,10 +420,12 @@ function buildBrainConfig(options: {
   const decisions = { ...DEFAULT_DECISIONS_CONFIG, ...existingDecisions };
   const existingTelemetry: Record<string, any> = existing.telemetry && typeof existing.telemetry === "object" ? (existing.telemetry as Record<string, any>) : {};
   const existingJudge: Record<string, any> = existingTelemetry.judge && typeof existingTelemetry.judge === "object" ? existingTelemetry.judge : {};
+  const existingMissed: Record<string, any> = existingTelemetry.missedOpportunity && typeof existingTelemetry.missedOpportunity === "object" ? existingTelemetry.missedOpportunity : {};
   const telemetry = {
     ...DEFAULT_TELEMETRY_CONFIG,
     ...existingTelemetry,
     judge: { ...DEFAULT_TELEMETRY_CONFIG.judge, ...existingJudge },
+    missedOpportunity: { ...DEFAULT_TELEMETRY_CONFIG.missedOpportunity, ...existingMissed },
   };
   const emb = { ...DEFAULT_EMBEDDINGS_CONFIG, ...options.embeddings };
   return {

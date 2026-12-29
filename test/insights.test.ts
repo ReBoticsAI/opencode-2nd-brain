@@ -80,6 +80,8 @@ test("telemetry config: defaults, env overrides and update persistence", () => {
       assert.equal(def.judge.maxCallsPerDay, 200);
       assert.equal(def.judge.maxSensitivity, 4);
       assert.deepEqual(def.judge.excludeScopes, []);
+      assert.equal(def.missedOpportunity.semantic, true);
+      assert.equal(def.missedOpportunity.minSimilarity, 0.58);
 
       const env = resolveTelemetryConfig({});
       assert.equal(env.retentionDays, 0);
@@ -96,6 +98,8 @@ test("telemetry config: defaults, env overrides and update persistence", () => {
       BRAIN_INSIGHT_JUDGE_MODE: "ambiguous",
       BRAIN_INSIGHT_JUDGE_MAX_CALLS_PER_DAY: "0",
       BRAIN_INSIGHT_JUDGE_EXCLUDE_SCOPES: "Personal, finance,bad scope",
+      BRAIN_INSIGHTS_MISSED_SEMANTIC: "false",
+      BRAIN_INSIGHTS_MISSED_MIN_SIMILARITY: "0.72",
     },
     () => {
       const env = resolveTelemetryConfig({});
@@ -107,6 +111,8 @@ test("telemetry config: defaults, env overrides and update persistence", () => {
       assert.equal(env.judge.mode, "ambiguous");
       assert.equal(env.judge.maxCallsPerDay, 0);
       assert.deepEqual(env.judge.excludeScopes, ["personal", "finance"]);
+      assert.equal(env.missedOpportunity.semantic, false);
+      assert.equal(env.missedOpportunity.minSimilarity, 0.72);
     },
   );
 
@@ -120,6 +126,7 @@ test("telemetry config: defaults, env overrides and update persistence", () => {
         syncIntervalMs: 300_000,
         retentionDays: 0,
         judge: { mode: "ambiguous", maxCallsPerDay: 50, excludeScopes: ["personal", "health"] },
+        missedOpportunity: { semantic: false, minSimilarity: 0.66 },
       },
       cfg,
     );
@@ -129,14 +136,19 @@ test("telemetry config: defaults, env overrides and update persistence", () => {
     assert.equal(updated.judge.mode, "ambiguous");
     assert.equal(updated.judge.maxCallsPerDay, 50);
     assert.deepEqual(updated.judge.excludeScopes, ["personal", "health"]);
+    assert.equal(updated.missedOpportunity.semantic, false);
+    assert.equal(updated.missedOpportunity.minSimilarity, 0.66);
     const saved = JSON.parse(readFileSync(cfg, "utf8"));
     assert.equal(saved.other, true);
     assert.equal(saved.telemetry.retentionDays, 0);
     assert.equal(saved.telemetry.judge.model, DEFAULT_TELEMETRY_CONFIG.judge.model);
+    assert.equal(saved.telemetry.missedOpportunity.semantic, false);
+    assert.equal(saved.telemetry.missedOpportunity.minSimilarity, 0.66);
     assert.throws(() => updateTelemetryConfig({ syncIntervalMs: 1000 }, cfg), /between/i);
     assert.throws(() => updateTelemetryConfig({ retentionDays: -1 }, cfg), /between/i);
     assert.throws(() => updateTelemetryConfig({ judge: { mode: "bogus" as never } }, cfg), /all.*ambiguous/i);
     assert.throws(() => updateTelemetryConfig({ sourceId: "bad id!" }, cfg), /sourceId/i);
+    assert.throws(() => updateTelemetryConfig({ missedOpportunity: { minSimilarity: 0.1 } }, cfg), /between 0.3 and 0.95/i);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

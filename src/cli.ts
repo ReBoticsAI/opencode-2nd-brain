@@ -347,7 +347,8 @@ Sessions, telemetry & dreams
   telemetry sources [--json]          List telemetry sync sources and last status
   telemetry config [--auto-sync true|false] [--sync-interval-ms N] [--retention-days N]
                    [--judge-enabled true|false] [--judge-model M] [--judge-mode all|ambiguous]
-                   [--judge-max-calls-per-day N] [--judge-max-sensitivity 1-4] [--json]
+                   [--judge-max-calls-per-day N] [--judge-max-sensitivity 1-4]
+                   [--missed-semantic true|false] [--missed-min-similarity 0.3-0.95] [--json]
                                       Read/update telemetry, judge and retention settings in brain.json
   dreams status [--json]              Show dream config, queue, running/recent runs
   dreams run [--session <id>] [--limit N] [--days N] [--all] [--archived] [--dry-run] [--json]
@@ -2644,6 +2645,7 @@ async function cmdTelemetry(parsed: Parsed): Promise<void> {
     };
     const patch: TelemetryConfigPatch = {};
     const judge: NonNullable<TelemetryConfigPatch["judge"]> = {};
+    const missed: NonNullable<TelemetryConfigPatch["missedOpportunity"]> = {};
     if (flags.has("enabled")) patch.enabled = boolOpt("enabled");
     if (flags.has("auto-sync")) patch.autoSync = boolOpt("auto-sync");
     if (flags.has("sync-on-startup")) patch.syncOnStartup = boolOpt("sync-on-startup");
@@ -2660,7 +2662,15 @@ async function cmdTelemetry(parsed: Parsed): Promise<void> {
     if (flags.has("judge-max-calls-per-day")) judge.maxCallsPerDay = int(flags, "judge-max-calls-per-day");
     if (flags.has("judge-max-sensitivity")) judge.maxSensitivity = int(flags, "judge-max-sensitivity");
     if (flags.has("judge-exclude-scopes")) judge.excludeScopes = csvList(flags, "judge-exclude-scopes") ?? [];
+    if (flags.has("missed-semantic")) missed.semantic = boolOpt("missed-semantic");
+    if (flags.has("missed-min-similarity")) {
+      const raw = str(flags, "missed-min-similarity");
+      const n = Number(raw);
+      if (raw === undefined || !Number.isFinite(n)) throw new BrainError("invalid", "--missed-min-similarity must be a number.");
+      missed.minSimilarity = n;
+    }
     if (Object.keys(judge).length > 0) patch.judge = judge;
+    if (Object.keys(missed).length > 0) patch.missedOpportunity = missed;
     if (Object.keys(patch).length === 0) {
       const cfg = loadConfig().telemetry;
       if (bool(flags, "json")) printJson(cfg);
@@ -2673,6 +2683,7 @@ async function cmdTelemetry(parsed: Parsed): Promise<void> {
       console.log("Telemetry configuration updated:");
       console.log(`  auto-sync=${updated.autoSync} startup=${updated.syncOnStartup} intervalMs=${updated.syncIntervalMs} idleDelayMs=${updated.idleSyncDelayMs} retentionDays=${updated.retentionDays === 0 ? "forever" : updated.retentionDays}`);
       console.log(`  judge enabled=${updated.judge.enabled} model=${updated.judge.model} mode=${updated.judge.mode} maxCallsPerDay=${updated.judge.maxCallsPerDay} maxSensitivity=${updated.judge.maxSensitivity} excludeScopes=${updated.judge.excludeScopes.join(",") || "(none)"}`);
+      console.log(`  missed-opportunity semantic=${updated.missedOpportunity.semantic} minSimilarity=${updated.missedOpportunity.minSimilarity}`);
       if (updated.envOverrides.length > 0) console.log(`  environment overrides active: ${updated.envOverrides.join(", ")}`);
     }
     return;

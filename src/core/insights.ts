@@ -11,6 +11,7 @@ import {
   type TelemetryJudgeConfig,
 } from "./config.ts";
 import { type Queryable } from "./db.ts";
+import { embedQuery, embeddingStateMatches } from "./embed.ts";
 import { BrainError, errorMessage } from "./errors.ts";
 import { runOpencodePrompt } from "./eval.ts";
 import { recordModelCall } from "./model-calls.ts";
@@ -1388,6 +1389,8 @@ export interface MissedSweepOptions {
   days?: number;
   limit?: number;
   telemetryConfig?: TelemetryConfig;
+  /** Test hook / custom embedding provider; production uses embedQuery with the active embeddings config. */
+  embedder?: (query: string, context: { agent: string; sessionId: string }) => Promise<number[] | null>;
 }
 
 export async function runMissedOpportunitySweep(
@@ -1461,6 +1464,70 @@ export async function runMissedOpportunitySweep(
     } catch {
       candidates = [];
     }
+    const lexicalCount = candidates.length;
+    let semanticUsed = false;
+    const missedCfg = telemetry.missedOpportunity;
+    if (missedCfg.semantic) {
+      try {
+        let queryVector: number[] | null = null;
+        if (options.embedder) {
+          queryVector = await options.embedder(prompt, { agent, sessionId });
+        } else {
+          const embeddingConfig = loadConfig();
+          if (await embeddingStateMatches(pool, "memory_chunks", embeddingConfig)) {
+            queryVector = await embedQuery(prompt, embeddingConfig, 5_000, {
+              db: pool,
+              telemetry: {
+                feature: "insight_missed_opportunity",
+                operation: "embed_query",
+                actor: agent,
+              },
+            });
+          }
+        }
+        if (queryVector && queryVector.length > 0) {
+          const vecLiteral = `[${queryVector.join(",")}]`;
+          const vecRes = await pool.query<any>(
+            `SELECT sc.owner_type, sc.owner_id, sc.title, sc.scope_id, s.slug AS scope_slug, sc.sensitivity,
+                    1 - (sc.embedding <=> $3::vector) AS match_score
+               FROM searchable_chunks sc
+               JOIN scopes s ON s.id = sc.scope_id
+              WHERE sc.embedding IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM unnest($1::uuid[], $2::smallint[]) AS allowed(scope_id, max_sens)
+                   WHERE allowed.scope_id = sc.scope_id AND sc.sensitivity <= allowed.max_sens
+                )
+              ORDER BY sc.embedding <=> $3::vector
+              LIMIT 5`,
+            [arrays.scopeIds, arrays.maxSensitivities, vecLiteral],
+          );
+          const semanticRows = vecRes.rows.filter(
+            (row) => Number(row.match_score) >= missedCfg.minSimilarity,
+          );
+          if (semanticRows.length > 0) {
+            semanticUsed = true;
+            const merged = new Map<string, any>();
+            for (const row of candidates) {
+              merged.set(`${row.owner_type}:${row.owner_id}`, { ...row, lexical: true });
+            }
+            for (const row of semanticRows) {
+              const key = `${row.owner_type}:${row.owner_id}`;
+              const existing = merged.get(key);
+              if (!existing || Number(row.match_score) > Number(existing.match_score)) {
+                merged.set(key, { ...row, semantic: true, ...(existing ? { lexical: true } : {}) });
+              } else {
+                existing.semantic = true;
+              }
+            }
+            candidates = [...merged.values()]
+              .sort((a, b) => Number(b.match_score) - Number(a.match_score))
+              .slice(0, 5);
+          }
+        }
+      } catch {
+        // semantic matching is best-effort; lexical candidates remain valid
+      }
+    }
     let outcome: "no_retrieval" | "missed_opportunity" = "no_retrieval";
     let score = 0;
     if (candidates.length > 0) {
@@ -1481,7 +1548,15 @@ export async function runMissedOpportunitySweep(
     }
     const signals = {
       candidateRefs: refs,
-      matchMethod: candidates.length > 0 ? "lexical" : "none",
+      matchMethod:
+        candidates.length === 0
+          ? "none"
+          : semanticUsed && lexicalCount > 0
+            ? "lexical+semantic"
+            : semanticUsed
+              ? "semantic"
+              : "lexical",
+      semanticUsed,
       promptExcerpt: prompt,
       evaluatedMissed: true,
     };

@@ -44,6 +44,11 @@ export interface TelemetryJudgeConfig {
   excludeScopes: string[];
 }
 
+export interface TelemetryMissedOpportunityConfig {
+  semantic: boolean;
+  minSimilarity: number;
+}
+
 export interface TelemetryConfig {
   enabled: boolean;
   autoSync: boolean;
@@ -54,6 +59,7 @@ export interface TelemetryConfig {
   sourceId: string;
   retentionDays: number;
   judge: TelemetryJudgeConfig;
+  missedOpportunity: TelemetryMissedOpportunityConfig;
 }
 
 export const DEFAULT_TELEMETRY_CONFIG: TelemetryConfig = {
@@ -74,6 +80,10 @@ export const DEFAULT_TELEMETRY_CONFIG: TelemetryConfig = {
     maxCallsPerDay: 200,
     maxSensitivity: 4,
     excludeScopes: [],
+  },
+  missedOpportunity: {
+    semantic: true,
+    minSimilarity: 0.58,
   },
 };
 
@@ -476,6 +486,7 @@ function cleanSourceId(value: unknown): string {
 export function resolveTelemetryConfig(file: BrainConfigFile = {}): TelemetryConfig {
   const saved = savedObject(file.telemetry);
   const savedJudge = savedObject(saved.judge);
+  const savedMissed = savedObject(saved.missedOpportunity);
   const d = DEFAULT_TELEMETRY_CONFIG;
   const modeRaw = String(process.env.BRAIN_INSIGHT_JUDGE_MODE || savedJudge.mode || d.judge.mode).trim().toLowerCase();
   return {
@@ -534,6 +545,16 @@ export function resolveTelemetryConfig(file: BrainConfigFile = {}): TelemetryCon
         process.env.BRAIN_INSIGHT_JUDGE_EXCLUDE_SCOPES !== undefined
           ? String(process.env.BRAIN_INSIGHT_JUDGE_EXCLUDE_SCOPES).split(",")
           : savedJudge.excludeScopes,
+      ),
+    },
+    missedOpportunity: {
+      semantic:
+        envBoolean("BRAIN_INSIGHTS_MISSED_SEMANTIC") ?? clampBool(savedMissed.semantic, d.missedOpportunity.semantic),
+      minSimilarity: clampNumber(
+        envNumber("BRAIN_INSIGHTS_MISSED_MIN_SIMILARITY") ?? savedMissed.minSimilarity,
+        d.missedOpportunity.minSimilarity,
+        0.3,
+        0.95,
       ),
     },
   };
@@ -1895,6 +1916,7 @@ export interface TelemetryConfigPatch {
   sourceId?: string;
   retentionDays?: number;
   judge?: Partial<TelemetryJudgeConfig>;
+  missedOpportunity?: Partial<TelemetryMissedOpportunityConfig>;
 }
 
 export function updateTelemetryConfig(
@@ -1905,10 +1927,12 @@ export function updateTelemetryConfig(
   const current = resolveTelemetryConfig(configFile);
   const saved = savedObject(configFile.telemetry);
   const savedJudge = savedObject(saved.judge);
+  const savedMissed = savedObject(saved.missedOpportunity);
   const envOverrides: string[] = [];
   const next: TelemetryConfig = {
     ...current,
     judge: { ...current.judge, excludeScopes: [...current.judge.excludeScopes] },
+    missedOpportunity: { ...current.missedOpportunity },
   };
 
   const requireBool = (value: unknown, name: string): boolean => {
@@ -2012,6 +2036,30 @@ export function updateTelemetryConfig(
     }
   }
 
+  if (patch.missedOpportunity !== undefined) {
+    if (!patch.missedOpportunity || typeof patch.missedOpportunity !== "object" || Array.isArray(patch.missedOpportunity)) {
+      throw new BrainError("invalid", "telemetry.missedOpportunity must be an object.");
+    }
+    const m = patch.missedOpportunity;
+    if (m.semantic !== undefined) {
+      next.missedOpportunity.semantic = requireBool(m.semantic, "telemetry.missedOpportunity.semantic");
+      if (process.env.BRAIN_INSIGHTS_MISSED_SEMANTIC !== undefined) envOverrides.push("BRAIN_INSIGHTS_MISSED_SEMANTIC");
+    }
+    if (m.minSimilarity !== undefined) {
+      const min = Number(m.minSimilarity);
+      if (!Number.isFinite(min) || min < 0.3 || min > 0.95) {
+        throw new BrainError("invalid", "telemetry.missedOpportunity.minSimilarity must be a number between 0.3 and 0.95.");
+      }
+      next.missedOpportunity.minSimilarity = min;
+      if (process.env.BRAIN_INSIGHTS_MISSED_MIN_SIMILARITY !== undefined) envOverrides.push("BRAIN_INSIGHTS_MISSED_MIN_SIMILARITY");
+    }
+  }
+
+  const nextMissed = {
+    ...savedMissed,
+    semantic: next.missedOpportunity.semantic,
+    minSimilarity: next.missedOpportunity.minSimilarity,
+  };
   const nextJudge = {
     ...savedJudge,
     enabled: next.judge.enabled,
@@ -2036,6 +2084,7 @@ export function updateTelemetryConfig(
       sourceId: next.sourceId,
       retentionDays: next.retentionDays,
       judge: nextJudge,
+      missedOpportunity: nextMissed,
     },
   };
   mkdirSync(dirname(configPath), { recursive: true });
