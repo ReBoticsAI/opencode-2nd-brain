@@ -18,6 +18,7 @@ import {
   type ModelsConfigPatch,
 } from "./core/config.ts";
 import { schemaVersion } from "./core/migrate.ts";
+import { applyUpdate, checkForUpdate, type UpdateApplyOptions, type UpdateCheckOptions } from "./core/update.ts";
 import {
   cancelDream,
   enqueueDream,
@@ -163,7 +164,7 @@ import { chunkText, normalizeAliases, redactSecrets } from "./core/text.ts";
 import { BrainRpc } from "./rpc.ts";
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc";
 
-const BRAIN_VERSION = "0.2.8";
+const BRAIN_VERSION = "0.2.9";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ALL_TOKENS = new Set(["all", "any", "*"]);
 
@@ -1216,9 +1217,17 @@ const DREAM_CONFIG_KEYS = [
 // Handler factory
 // ---------------------------------------------------------------------------
 
+export interface BrainRpcHandlerDeps {
+  checkForUpdate?: (options: UpdateCheckOptions) => ReturnType<typeof checkForUpdate>;
+  applyUpdate?: (options: UpdateApplyOptions) => ReturnType<typeof applyUpdate>;
+}
+
 export function createBrainRpcHandlers(
   poolProvider: () => Pool = getPool,
+  deps: BrainRpcHandlerDeps = {},
 ): RpcHandlers<typeof BrainRpc> {
+  const checkUpdate = deps.checkForUpdate ?? checkForUpdate;
+  const applyBrainUpdate = deps.applyUpdate ?? applyUpdate;
   const handlers: RpcHandlers<typeof BrainRpc> = {
     // -- server / overview ---------------------------------------------------
     meta: (_rawInput, context) =>
@@ -1272,6 +1281,25 @@ export function createBrainRpcHandlers(
         return { ok: false, database: "error", schemaVersion: 0, serverTime };
       }
     },
+
+    "update.status": (rawInput, context) =>
+      guard(context, async () => {
+        const input = (rawInput ?? {}) as Record<string, any>;
+        return await checkUpdate({
+          currentVersion: BRAIN_VERSION,
+          force: input.force === true,
+        });
+      }),
+
+    "update.apply": (rawInput, context) =>
+      guard(context, async () => {
+        const input = (rawInput ?? {}) as Record<string, any>;
+        if (input.confirm !== true) throw new BrainError("invalid", "Confirm the update before applying it.");
+        return await applyBrainUpdate({
+          currentVersion: BRAIN_VERSION,
+          confirm: true,
+        });
+      }),
 
     overview: (rawInput, context) =>
       guard(context, async () => {

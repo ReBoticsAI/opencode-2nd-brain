@@ -20,6 +20,7 @@ import ui from "@opencode/ui";
 
 const RPC_ID = "brain";
 const POLL_SECONDS = 25;
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const PANEL_ID = "workspace";
 const TAB_STORE = "workspace-tab";
 
@@ -1292,6 +1293,25 @@ export default plugin.defineWindow((ctx: any) => {
   let pollHandle: any = null;
   let sidebarServer = "";
 
+  // Software update state shown in the bottom-left sidebar footer.
+  const updateState: any = {
+    loaded: false,
+    loading: false,
+    currentVersion: "",
+    latestVersion: "",
+    installedVersion: "",
+    updateAvailable: false,
+    canUpdate: false,
+    installKind: "",
+    reason: "",
+    releaseUrl: "",
+    error: "",
+    checkedAt: 0,
+    updating: false,
+    updated: false,
+  };
+  let updateInFlight = false;
+
   let busyAction = "";
   let actionError = "";
   let actionNotice = "";
@@ -1848,6 +1868,147 @@ export default plugin.defineWindow((ctx: any) => {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // Software update check + click-to-update (sidebar.footer pill)
+  // -------------------------------------------------------------------------
+
+  function applyUpdateStatus(raw: any): void {
+    if (!isObj(raw)) return;
+    const st = isObj(raw.update) ? raw.update : raw;
+    const current = pick(st, ["currentVersion", "current_version"]);
+    const latest = pick(st, ["latestVersion", "latest_version"]);
+    if (current !== undefined && current !== null) updateState.currentVersion = String(current);
+    if (latest !== undefined && latest !== null) updateState.latestVersion = String(latest);
+    updateState.updateAvailable = pick(st, ["updateAvailable", "update_available"]) === true;
+    updateState.canUpdate = pick(st, ["canUpdate", "can_update"]) === true;
+    updateState.installKind = String(pick(st, ["installKind", "install_kind"]) || "");
+    updateState.reason = String(pick(st, ["reason"]) || "");
+    updateState.releaseUrl = String(pick(st, ["releaseUrl", "release_url"]) || "");
+    const err = pick(st, ["error"]);
+    updateState.error = err ? String(err) : "";
+    updateState.loaded = true;
+  }
+
+  async function refreshUpdate(force = false): Promise<void> {
+    if (updateInFlight || updateState.updated || updateState.updating) return;
+    if (!Server.IsLive()) return;
+    updateInFlight = true;
+    updateState.loading = true;
+    try {
+      const res = await rpc("update.status", force ? { force: true } : {}, { timeout: 20 });
+      if (res && res.ok && res.json !== undefined) {
+        applyUpdateStatus(res.json);
+      } else {
+        updateState.loaded = true;
+        updateState.error = okError(res);
+      }
+    } catch (err) {
+      updateState.loaded = true;
+      updateState.error = errText(err);
+    } finally {
+      updateInFlight = false;
+      updateState.loading = false;
+      updateState.checkedAt = Date.now();
+      badgeChanged.Fire();
+    }
+  }
+
+  function maybeRefreshUpdate(): void {
+    if (updateInFlight || updateState.updated || updateState.updating) return;
+    if (updateState.checkedAt && Date.now() - updateState.checkedAt < UPDATE_CHECK_INTERVAL_MS) return;
+    task.spawn(() => refreshUpdate(false));
+  }
+
+  async function handleUpdatePress(): Promise<void> {
+    if (updateState.updating) return;
+    if (updateState.updated) {
+      try {
+        await Dialog.AlertAsync({
+          title: "Restart OpenCode to finish",
+          body: `Second Brain v${updateState.installedVersion || updateState.latestVersion} is installed. Fully quit and reopen OpenCode Desktop so the updated plugin and GUI load.`,
+          okLabel: "OK",
+        });
+      } catch (err) {
+        /* ignore */
+      }
+      return;
+    }
+    if (!updateState.updateAvailable) return;
+    if (!updateState.canUpdate) {
+      const parts = [
+        `Installed: v${updateState.currentVersion || "?"}`,
+        `Latest: v${updateState.latestVersion || "?"}`,
+      ];
+      if (updateState.reason) parts.push(updateState.reason);
+      try {
+        await Dialog.AlertAsync({
+          title: "Second Brain update needs manual steps",
+          body: parts.join("\n\n"),
+          okLabel: "OK",
+        });
+      } catch (err) {
+        /* ignore */
+      }
+      return;
+    }
+    let confirmed = false;
+    try {
+      confirmed = await Dialog.ConfirmAsync({
+        title: `Update Second Brain to v${updateState.latestVersion}?`,
+        body: `Second Brain ${updateState.currentVersion ? `v${updateState.currentVersion} ` : ""}will be updated to v${updateState.latestVersion}.\n\n${
+          updateState.installKind === "git"
+            ? "This updates the official git checkout (git pull, npm ci, npm run build)."
+            : "This refreshes the managed Second Brain app files and applies database migrations."
+        }\n\nAfter updating, fully quit and reopen OpenCode Desktop to load the new version.`,
+        confirmLabel: "Update now",
+        cancelLabel: "Cancel",
+      });
+    } catch (err) {
+      return;
+    }
+    if (!confirmed) return;
+    updateState.updating = true;
+    updateState.error = "";
+    badgeChanged.Fire();
+    try {
+      const res = await rpc("update.apply", { confirm: true }, { timeout: 420 });
+      if (!res || !res.ok) throw new Error(okError(res));
+      const data = isObj(res.json) ? res.json : {};
+      const applied = String(
+        pick(data, ["toVersion", "to_version", "installedVersion", "installed_version"]) || updateState.latestVersion
+      );
+      updateState.updating = false;
+      updateState.updated = true;
+      updateState.installedVersion = applied;
+      updateState.updateAvailable = false;
+      updateState.error = "";
+      badgeChanged.Fire();
+      changed.Fire();
+      try {
+        await Dialog.AlertAsync({
+          title: "Second Brain updated",
+          body: `Second Brain was updated to v${applied}. Fully quit and reopen OpenCode Desktop to finish loading the new version.`,
+          okLabel: "OK",
+        });
+      } catch (err) {
+        /* ignore */
+      }
+    } catch (err) {
+      updateState.updating = false;
+      updateState.error = scrubErrorText(errText(err));
+      badgeChanged.Fire();
+      try {
+        await Dialog.AlertAsync({
+          title: "Second Brain update failed",
+          body: updateState.error || "The update could not be completed.",
+          okLabel: "OK",
+        });
+      } catch (err2) {
+        /* ignore */
+      }
+    }
+  }
+
   /** While viewing Overview/Dreams/Council, refresh relevant status/list caches on the poll tick. */
   function maybeAutoRefreshDreams(): void {
     if (!Server.IsLive() || busyAction) return;
@@ -1901,6 +2062,7 @@ export default plugin.defineWindow((ctx: any) => {
       changed.Fire();
     }
     maybeAutoRefreshDreams();
+    maybeRefreshUpdate();
   }
 
   async function pollLoop(): Promise<void> {
@@ -14026,6 +14188,108 @@ export default plugin.defineWindow((ctx: any) => {
     },
   });
 
+  ctx.AddSlot({
+    id: "second-brain-update",
+    at: "sidebar.footer",
+    order: 1000,
+    render: (view: any, _props: any) => {
+      const version = [
+        "sb-update-footer",
+        badgeChanged.Version(),
+        updateState.updating ? 1 : 0,
+        updateState.updated ? 1 : 0,
+        updateState.updateAvailable ? 1 : 0,
+        updateState.canUpdate ? 1 : 0,
+        updateState.installKind || "",
+        updateState.latestVersion || "",
+        updateState.installedVersion || "",
+        updateState.currentVersion || "",
+        updateState.reason || "",
+      ].join(":");
+      return view.Memo("sb-update-footer", version, () => {
+        const mode = updateState.updating
+          ? "updating"
+          : updateState.updated
+            ? "updated"
+            : updateState.updateAvailable
+              ? "available"
+              : "";
+        if (!mode) return null;
+        const interactive = mode === "available" || mode === "updated";
+        let icon = "arrow-up";
+        let iconColor = "icon-weak";
+        let textColor = "text-interactive";
+        let text = "";
+        let help = "";
+        if (mode === "updating") {
+          text = `Updating Second Brain${updateState.latestVersion ? ` to v${updateState.latestVersion}` : ""}...`;
+          help = "Updating Second Brain. OpenCode will need a restart when the update completes.";
+          textColor = "text-muted";
+        } else if (mode === "updated") {
+          icon = "check";
+          iconColor = "status-success";
+          textColor = "text-strong";
+          text = "Restart OpenCode to finish update";
+          help = `Second Brain v${updateState.installedVersion || updateState.latestVersion} is installed. Fully quit and reopen OpenCode Desktop to load it.`;
+        } else {
+          text = `Update available · v${updateState.latestVersion}`;
+          help = updateState.canUpdate
+            ? `Update Second Brain to v${updateState.latestVersion} (installed: v${updateState.currentVersion || "?"})`
+            : updateState.reason || "Second Brain update needs manual steps.";
+        }
+        const kids: any[] = [];
+        if (mode === "updating") {
+          kids.push(ui.loader({ key: "sb-update-loader", size: 12 }));
+        } else {
+          kids.push(
+            ui.icon(icon, {
+              key: "sb-update-icon",
+              size: 15,
+              color: iconColor,
+              hoverGroupColor: "text-strong",
+            })
+          );
+        }
+        kids.push(
+          ui.text(text, {
+            key: "sb-update-label",
+            size: 12,
+            weight: "medium",
+            color: textColor,
+            hoverGroupColor: "text-strong",
+            grow: 1,
+            truncate: true,
+          })
+        );
+        if (mode === "available") {
+          kids.push(
+            ui.col({ key: "sb-update-dot", w: 18, h: 18, center: true, shrink: false }, [
+              ui.box({ w: 7, h: 7, radius: 4, fill: "status-info" }),
+            ])
+          );
+        }
+        const rowProps: any = {
+          key: "sb-update-row",
+          w: "full",
+          h: 28,
+          px: 8,
+          gap: 8,
+          align: "center",
+          radius: 6,
+          hover: interactive ? "surface-hover" : undefined,
+          press: interactive ? "surface-press" : undefined,
+          hoverGroup: interactive,
+          focusable: interactive,
+          role: interactive ? "button" : undefined,
+          label: help || text,
+          help,
+          onPress: interactive ? view.Handler(() => handleUpdatePress()) : undefined,
+        };
+        return ui.row(rowProps, kids);
+      });
+    },
+  });
+
   ctx.AddPanel({
     id: PANEL_ID,
     title: "Second Brain",
@@ -14140,6 +14404,7 @@ export default plugin.defineWindow((ctx: any) => {
         invalidateAll();
         changed.Fire();
         task.spawn(() => refreshBadge(true));
+        task.spawn(() => refreshUpdate(false));
       } else {
         publishBadge(true);
         changed.Fire();

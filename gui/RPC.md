@@ -5,7 +5,7 @@ only through `Server.RpcAsync("brain", method, input)`. It never reads files, Po
 network directly. This file records the JSON shapes the GUI sends and the response fields it reads.
 The GUI normalizes camelCase and snake_case and tolerates a few wrapper shapes. The calls and
 normalizers were reconciled against the completed `src/rpc.ts` / `src/rpc-handlers.ts` contract
-(89 methods, including the RPC-only `health` method, which the GUI does not call).
+(91 methods, including the RPC-only `health` method, which the GUI does not call).
 
 All inputs are plain JSON objects. Omitted optional keys are not sent (except `{}` for methods with no
 input). Errors should use a non-2xx status with `{ "error": "message" }` or `{ "error": { "message": "..." } }`.
@@ -19,6 +19,17 @@ input). Errors should use a non-2xx status with `{ "error": "message" }` or `{ "
 
 `overview.stats.pending_review` is memory items only; the header's pending count comes from
 `notifications.list.pendingReviewCount` (items + handoff episodes).
+
+`update.status` checks the latest published npm version (cached on the server for 6 hours; errors for
+5 minutes; `{ force: true }` bypasses the cache) and returns `{ currentVersion, latestVersion,
+updateAvailable, installKind, canUpdate, reason, releaseUrl, npmUrl, checkedAt, cached, error? }`.
+`installKind` is `git` (clean official `ReBoticsAI/opencode-2nd-brain` checkout on `main`), `managed`
+(a `brain setup` app directory with a matching `setup-manifest.json` beside it), or `local` (manual
+updates only). `update.apply` requires `{ confirm: true }`: for `git` it runs `git pull --ff-only`,
+`npm ci --no-audit --no-fund`, and `npm run build`; for `managed` it runs the latest npm package's
+`upgrade` with the manifest's data/opencode/config paths. It returns `{ updated, alreadyUpToDate,
+fromVersion, toVersion, installKind, restartRequired, message }`; the changed files only take effect
+after OpenCode restarts.
 
 ## Memory items
 
@@ -308,6 +319,13 @@ Dismissed notifications are not shown; read notifications stay in the list until
   `{ "output": <handler result> }` (errors as `{ "_tag": "RpcError", ... }`). The `rpc()` helper unwraps a
   top-level (or `data.output`) envelope once before any normalizer or view reads `res.json`, while still
   accepting hosts that return the handler object directly.
+- The update footer uses `at: "sidebar.footer"` and renders nothing unless `update.status` reports an
+  update, an update is in progress, or an update finished and awaits an OpenCode restart. It checks on
+  startup, on `Server.Connected`, and at most every 6 hours during the normal 25 s poll. Clicking asks
+  for confirmation with `Dialog.ConfirmAsync`, calls `update.apply` with a 420 s timeout, and shows a
+  spinner row while waiting. On success the pill becomes **Restart OpenCode to finish update** and an
+  alert explains the restart; on failure an alert shows the sanitized error and the update stays
+  available for retry. Manual-update copies show the server's `reason` instead of running a command.
 - The sidebar contribution uses `at: "sidebar.section"`. In OpenCode Desktop 2.6.7 that slot renders
   in Desktop's plugin-section group, above the built-in New session / Home / Search sessions /
   Automations actions; `SlotSpec.order` only sorts multiple plugin sections among themselves. The GUI

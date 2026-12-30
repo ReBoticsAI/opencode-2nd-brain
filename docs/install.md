@@ -113,6 +113,8 @@ brain upgrade
 
 `brain upgrade` re-runs setup in upgrade mode: it preserves your models, embedding provider, triage setting, Council policy, telemetry settings, and database credentials; replaces managed app files (including `skills/`, `docs/`, and agent templates); refreshes Compose/image files; starts the stack when needed; re-runs migrations + seed; and re-applies OpenCode wiring, including rewriting the managed `AGENTS.md` block with the current template. Backups of changed config files are placed in `<dataDir>/backups/setup-<timestamp>/`. Run `brain doctor` afterwards.
 
+In OpenCode Desktop, the GUI also checks for newer npm releases and shows a compact **Update available** pill at the bottom of the left sidebar (`sidebar.footer`). Clicking it confirms, then updates a setup-managed install (running the latest `opencode-2nd-brain upgrade` with the manifest paths) or a clean official git checkout on `main` (`git pull --ff-only`, `npm ci`, `npm run build`). Other local copies are reported as needing a manual update. Fully quit and reopen OpenCode Desktop after the update so the new server plugin and GUI load; custom GUI plugins may need one-time approval again. You can still update from the CLI with the commands above at any time.
+
 ## Uninstall
 
 ```bash

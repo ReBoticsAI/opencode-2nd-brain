@@ -9,6 +9,7 @@
 - **Dreams** - idle session mining that proposes memory candidates through the review queue.
 - **Works everywhere OpenCode runs** - a server plugin exposes `tools.brain.*` in Code Mode, plus skills, slash commands, hidden agent templates, and a full CLI. OpenCode Desktop additionally gets an optional native `gui/` panel.
 - **One-command setup** - `brain setup` installs the package into a managed app directory, starts the portable Docker Compose database stack, writes `brain.json`, wires OpenCode config, skills, agent templates, and `AGENTS.md`, runs migrations, and verifies providers.
+- **In-app Desktop updates** - the Second Brain GUI shows an update pill at the bottom of the left sidebar when a newer npm release is available; clicking it updates a managed install or clean official git checkout, then asks for an OpenCode restart.
 - **Backup and recovery** - `brain backup create`, `brain backup restore`, and `brain setup --restore` for off-machine disaster recovery.
 - **Built-in observability** - automatic multi-source OpenCode session telemetry, retrieval audit, model/cost ledger, owner feedback, missed-opportunity detection, and a judge-aware **Memory Help Score** (default judge `opencode-go/deepseek-v4.1-flash` at default effort with bounded, redacted excerpts; configurable or disable with `judge.enabled=false`).
 - **No bundled model runtime** - setup selects the OpenCode models you already have access to. OpenCode Go is preferred automatically for embeddings and triage; a generic OpenAI-compatible embeddings provider is supported.
@@ -72,7 +73,7 @@ Based on the public documentation above, these are the capabilities that are uni
 ### Where other projects are ahead
 
 - **Install friction:** Mind, opencode-mem, claude-mem, agentmemory, Basic Memory, and Mem0's library mode do not require Docker or a PostgreSQL server. Second Brain does.
-- **Cross-agent reach:** Mind, claude-mem, agentmemory, Mem0, and Basic Memory work across many agents via MCP, SDKs, or hooks. Second Brain 0.2.8 is intentionally OpenCode-native and does not ship an MCP server.
+- **Cross-agent reach:** Mind, claude-mem, agentmemory, Mem0, and Basic Memory work across many agents via MCP, SDKs, or hooks. Second Brain 0.2.9 is intentionally OpenCode-native and does not ship an MCP server.
 - **Communities and benchmarks:** claude-mem, Mem0, and agentmemory have much larger communities; several projects publish benchmark numbers or polished comparisons. Second Brain ships a deterministic eval harness and answer-lift runner, but does not yet publish a public benchmark leaderboard.
 - **Plain-file ownership:** Basic Memory is Markdown-first, and Mind/opencode-mem offer optional Markdown vaults/autosync. Second Brain's primary store is PostgreSQL; pages can be exported to Markdown, but the database is the source of truth.
 - **Hosted/cloud convenience:** Mem0 Platform, claude-mem Cloud Sync, and Basic Memory Cloud offer managed sync. Second Brain is self-hosted on your machine by design.

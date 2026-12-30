@@ -87,6 +87,16 @@ export const BrainRpc = Rpc.define({
     // -- server / overview ---------------------------------------------------
     meta: method(objectSchema()),
     health: method(objectSchema()),
+    "update.status": method(
+      objectSchema({
+        force: B,
+      }),
+    ),
+    "update.apply": method(
+      objectSchema({
+        confirm: B,
+      }),
+    ),
     overview: method(
       objectSchema({
         days: intRange(1, 3650),

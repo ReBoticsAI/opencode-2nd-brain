@@ -2755,6 +2755,8 @@ test("rpc: brain contract handlers cover read/write flows, errors, JSON safety a
   for (const name of [
     "meta",
     "health",
+    "update.status",
+    "update.apply",
     "overview",
     "items.list",
     "items.get",
