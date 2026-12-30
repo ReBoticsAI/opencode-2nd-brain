@@ -164,7 +164,7 @@ import { chunkText, normalizeAliases, redactSecrets } from "./core/text.ts";
 import { BrainRpc } from "./rpc.ts";
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc";
 
-const BRAIN_VERSION = "0.2.9";
+const BRAIN_VERSION = "0.2.10";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ALL_TOKENS = new Set(["all", "any", "*"]);
 
