@@ -1036,6 +1036,8 @@ export default Plugin.define({
     };
 
     let backgroundRuntime: BackgroundRuntime | null = null;
+    let poolCleanupOwned = BACKGROUND_DISABLED;
+    let cleanedUp = false;
     if (!BACKGROUND_DISABLED) {
       let runtime = getBackgroundRuntime();
       if (!runtime) {
@@ -1122,17 +1124,23 @@ export default Plugin.define({
     });
 
     return async () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
       if (backgroundRuntime) {
-        backgroundRuntime.refs -= 1;
-        if (backgroundRuntime.refs <= 0) {
-          setBackgroundRuntime(null);
-          await backgroundRuntime.stop();
-        }
+        const runtime = backgroundRuntime;
         backgroundRuntime = null;
+        runtime.refs = Math.max(0, runtime.refs - 1);
+        if (runtime.refs === 0) {
+          if (getBackgroundRuntime() === runtime) setBackgroundRuntime(null);
+          await runtime.stop();
+          poolCleanupOwned = true;
+        }
       }
       await idleHook.dispose().catch(() => undefined);
       await rpcRegistration.dispose().catch(() => undefined);
-      await closePool().catch(() => undefined);
+      // One plugin instance disposing must not end the shared pool used by the
+      // remaining locations/schedulers; only the last process-level owner closes it.
+      if (poolCleanupOwned) await closePool().catch(() => undefined);
     };
   },
 });
