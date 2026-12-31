@@ -12935,6 +12935,35 @@ export default plugin.defineWindow((ctx: any) => {
         )
       );
     }
+    if (updateState.currentVersion) {
+      rows.push(ui.box({ key: "rail-grow", w: "full", grow: 1, minH: 0, shrink: false }));
+      rows.push(ui.divider({ key: "rail-divider" }));
+      rows.push(
+        ui.row(
+          {
+            key: "rail-version",
+            w: "full",
+            px: 8,
+            py: 4,
+            gap: 6,
+            align: "center",
+            radius: 6,
+            label: `2nd Brain v${updateState.currentVersion}`,
+            help: `Second Brain v${updateState.currentVersion} is running`,
+          },
+          [
+            ui.icon("brain", { key: "rail-version-icon", size: 14, color: "icon-weak" }),
+            ui.text(`2nd Brain v${updateState.currentVersion}`, {
+              key: "rail-version-label",
+              size: 11,
+              color: "text-weak",
+              grow: 1,
+              truncate: true,
+            }),
+          ]
+        )
+      );
+    }
     return ui.col({ key: "sb-rail", w: 164, shrink: false, h: "full", fill: "bg-weak", px: 8, py: 10, gap: 2 }, rows);
   }
 
@@ -12973,6 +13002,17 @@ export default plugin.defineWindow((ctx: any) => {
     return ui.col({ key: "sb-narrow-nav", w: "full", px: 10, py: 8, gap: 6, shrink: false }, [
       ui.row({ w: "full", gap: 6, wrap: true, align: "center" }, chips),
       ui.divider(),
+      ...(updateState.currentVersion
+        ? [
+            ui.row(
+              { key: "sb-narrow-version", w: "full", px: 2, gap: 6, align: "center", help: `Second Brain v${updateState.currentVersion} is running` },
+              [
+                ui.icon("brain", { key: "sb-narrow-version-icon", size: 14, color: "icon-weak" }),
+                ui.text(`2nd Brain v${updateState.currentVersion}`, { key: "sb-narrow-version-label", size: 11, color: "text-weak" }),
+              ]
+            ),
+          ]
+        : []),
     ]);
   }
 
@@ -14286,47 +14326,6 @@ export default plugin.defineWindow((ctx: any) => {
           onPress: interactive ? view.Handler(() => handleUpdatePress()) : undefined,
         };
         return ui.row(rowProps, kids);
-      });
-    },
-  });
-
-  ctx.AddSlot({
-    id: "second-brain-version",
-    at: "sidebar.footer",
-    order: 1001,
-    render: (view: any, _props: any) => {
-      const version = [
-        "sb-version-footer",
-        badgeChanged.Version(),
-        updateState.loaded ? 1 : 0,
-        updateState.currentVersion || "",
-      ].join(":");
-      return view.Memo("sb-version-footer", version, () => {
-        if (!updateState.currentVersion) return null;
-        const label = `2nd Brain v${updateState.currentVersion}`;
-        return ui.row(
-          {
-            key: "sb-version-row",
-            w: "full",
-            h: 24,
-            px: 8,
-            gap: 8,
-            align: "center",
-            radius: 6,
-            label,
-            help: `Second Brain v${updateState.currentVersion} is running`,
-          },
-          [
-            ui.icon("brain", { key: "sb-version-icon", size: 14, color: "icon-weak" }),
-            ui.text(label, {
-              key: "sb-version-label",
-              size: 11,
-              color: "text-weak",
-              grow: 1,
-              truncate: true,
-            }),
-          ]
-        );
       });
     },
   });

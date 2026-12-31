@@ -326,9 +326,9 @@ Dismissed notifications are not shown; read notifications stay in the list until
   `Dialog.ConfirmAsync`, calls `update.apply` with a 420 s timeout, and shows a spinner row while waiting.
   On success the pill becomes **Restart OpenCode to finish update** and an alert explains the restart; on
   failure an alert shows the sanitized error and the update stays available for retry. Manual-update copies
-  show the server's `reason` instead of running a command. A second persistent `sidebar.footer` slot
-  (`second-brain-version`, order 1001) always shows the running server version as **2nd Brain vX.Y.Z**
-  beneath the update pill once `update.status` has loaded.
+  show the server's `reason` instead of running a command. The running server version is shown at the
+  bottom of the Second Brain panel's own navigation rail as **2nd Brain vX.Y.Z** (and in the narrow nav
+  chips), not in OpenCode's global sidebar footer.
 - The sidebar contribution uses `at: "sidebar.section"`. In OpenCode Desktop 2.6.7 that slot renders
   in Desktop's plugin-section group, above the built-in New session / Home / Search sessions /
   Automations actions; `SlotSpec.order` only sorts multiple plugin sections among themselves. The GUI
