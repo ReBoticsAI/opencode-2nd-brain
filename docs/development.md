@@ -77,7 +77,7 @@ With Docker available and a fresh temporary HOME/profile:
 
 ```bash
 npm pack
-npm install -g ./opencode-2nd-brain-0.2.12.tgz
+npm install -g ./opencode-2nd-brain-0.2.13.tgz
 brain setup --dry-run --yes \
   --council-model opencode-go/deepseek-v4.1-flash#max \
   --dreams-model opencode-go/deepseek-v4.1-flash#low \
