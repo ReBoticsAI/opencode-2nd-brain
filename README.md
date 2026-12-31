@@ -2,6 +2,10 @@
 
 **`opencode-2nd-brain`** (CLI: `brain`) is a MIT-licensed, self-hosted persistent memory system for [OpenCode](https://opencode.ai). It gives agents scoped long-term memory, a governed ontology layer, knowledge-graph traversal, Dreams session mining, and an autonomous review Council - all backed by PostgreSQL 18 with pgvector and pgGraph.
 
+## TL;DR
+
+Second Brain is a governed memory loop, not just a store: agent writes (plus Dream-mined candidates) are scope/sensitivity checked and secret-redacted, then held as `pending_review`. In full-auto mode the Review Council runs deterministic prechecks, optional System 1 triage, four specialist reviewers and a Chairman to approve, reject, escalate, or request changes. `needs_changes` triggers a `/btw`-style revision and re-review; approved items become active, searchable, and tagged `council_verified`. Later sessions retrieve memories via `brain.*` tools, logging retrieval events. Telemetry sync, deterministic scoring, and an async memory judge classify whether memories were used, partial, ignored, or misled. Results feed the Memory Help Score and Analytics so you can tune or revise content - the judge does not edit memories itself. Dreams keeps proposing new candidates through the same loop.
+
 - **Scoped memory with real enforcement** - grants per agent, sensitivity levels, row-level security for the `brain_reader` role, pending-review queues, and secret redaction.
 - **Hybrid retrieval** - semantic embeddings plus full-text, trigram, and pgGraph graph signals; graceful lexical/graph fallback when embeddings are unavailable.
 - **Governed ontology** - sources, certified terms, SQL attributes, joins, and guarded read-only SQL queries with audit logging.
