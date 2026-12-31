@@ -11,6 +11,7 @@ import {
   isNewerVersion,
   normalizeGitRemote,
   resetUpdateCache,
+  resolveNpmInvocation,
   type UpdateCommandRunner,
   type UpdateFetch,
   type UpdateRunResult,
@@ -286,6 +287,37 @@ test("update: git apply pulls, installs, builds and reports installed version", 
     resetUpdateCache();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("update: Windows Desktop CLI resolves system Node/npm when opencode-cli.exe is process.execPath", () => {
+  const execPath = "C:\\Users\\dane\\AppData\\Roaming\\rune-opencode.stable\\cli\\2.7.0-x64-c03b5d19a6ea\\opencode-cli.exe";
+  const nodeExe = "C:\\Program Files\\nodejs\\node.exe";
+  const npmCli = "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js";
+  const npxCli = "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npx-cli.js";
+  const env = {
+    Path: "C:\\Windows\\System32;C:\\Program Files\\nodejs",
+    ProgramFiles: "C:\\Program Files",
+  };
+  const exists = (candidate: string) =>
+    candidate === nodeExe || candidate === npmCli || candidate === npxCli;
+  assert.deepEqual(
+    resolveNpmInvocation("npm", { platform: "win32", execPath, env, exists }),
+    { command: nodeExe, argsPrefix: [npmCli] },
+  );
+  assert.deepEqual(
+    resolveNpmInvocation("npx", { platform: "win32", execPath, env, exists }),
+    { command: nodeExe, argsPrefix: [npxCli] },
+  );
+  assert.throws(
+    () =>
+      resolveNpmInvocation("npm", {
+        platform: "win32",
+        execPath,
+        env: { Path: "C:\\Windows\\System32" },
+        exists: () => false,
+      }),
+    /Could not locate Node\.js\/npm CLI for self-update/,
+  );
 });
 
 test("update: managed apply runs the published upgrade with manifest paths", async () => {

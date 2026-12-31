@@ -6,7 +6,7 @@
 // keeps its already-loaded modules until OpenCode is restarted.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrainError, errorMessage } from "./errors.ts";
 
@@ -234,21 +234,80 @@ export const runUpdateCommand: UpdateCommandRunner = (command, args, options) =>
     );
   });
 
-function findNodeNpmCli(name: "npm" | "npx"): string | null {
-  const binDir = dirname(process.execPath);
-  const candidates = [
-    join(binDir, "node_modules", "npm", "bin", `${name}-cli.js`),
-    resolve(binDir, "..", "lib", "node_modules", "npm", "bin", `${name}-cli.js`),
-    resolve(binDir, "..", "libexec", "lib", "node_modules", "npm", "bin", `${name}-cli.js`),
+export interface NpmResolutionOptions {
+  platform?: NodeJS.Platform;
+  execPath?: string;
+  env?: NodeJS.ProcessEnv;
+  exists?: (candidate: string) => boolean;
+}
+
+export function resolveNpmInvocation(
+  name: "npm" | "npx",
+  options: NpmResolutionOptions = {},
+): { command: string; argsPrefix: string[] } {
+  const platform = options.platform ?? process.platform;
+  const execPath = options.execPath ?? process.execPath;
+  const env = options.env ?? process.env;
+  const exists = options.exists ?? existsSync;
+  const paths = platform === "win32"
+    ? {
+        join: (...parts: string[]) => win32.normalize(win32.join(...parts)),
+        dirname: (value: string) => win32.dirname(value),
+        delimiter: win32.delimiter,
+      }
+    : {
+        join: (...parts: string[]) => join(...parts),
+        dirname: (value: string) => dirname(value),
+        delimiter: process.platform === "win32" ? ";" : ":",
+      };
+  const binDir = paths.dirname(execPath);
+  const besideExec = [
+    paths.join(binDir, "node_modules", "npm", "bin", `${name}-cli.js`),
+    paths.join(binDir, "..", "lib", "node_modules", "npm", "bin", `${name}-cli.js`),
+    paths.join(binDir, "..", "libexec", "lib", "node_modules", "npm", "bin", `${name}-cli.js`),
   ];
-  return candidates.find((candidate) => existsSync(candidate)) ?? null;
+  const besideCli = besideExec.find((candidate) => exists(candidate));
+  if (besideCli) return { command: execPath, argsPrefix: [besideCli] };
+  if (platform !== "win32") return { command: name, argsPrefix: [] };
+
+  // OpenCode Desktop runs plugins inside a bundled CLI binary such as
+  // ...\rune-opencode.stable\cli\<ver>\opencode-cli.exe, so process.execPath is
+  // not Node and has no npm tree beside it. Locate a real Node.js/npm install
+  // from PATH or standard Windows locations instead.
+  const rawPath = env.PATH ?? env.Path ?? env.path ?? "";
+  const pathDirs = rawPath
+    .split(paths.delimiter)
+    .map((dir) => dir.trim().replace(/^"(.*)"$/, "$1"))
+    .filter(Boolean);
+  const extraDirs = [
+    env.ProgramFiles ? paths.join(env.ProgramFiles, "nodejs") : "",
+    env["ProgramFiles(x86)"] ? paths.join(env["ProgramFiles(x86)"], "nodejs") : "",
+    env.NVM_SYMLINK || "",
+    env.NVM_BIN || "",
+    env.LOCALAPPDATA ? paths.join(env.LOCALAPPDATA, "Programs", "nodejs") : "",
+    env.APPDATA ? paths.join(env.APPDATA, "npm") : "",
+  ].filter(Boolean);
+  const dirs = [...new Set([...pathDirs, ...extraDirs])];
+  for (const dir of dirs) {
+    const nodeExe = paths.join(dir, "node.exe");
+    const cli = paths.join(dir, "node_modules", "npm", "bin", `${name}-cli.js`);
+    if (exists(nodeExe) && exists(cli)) return { command: nodeExe, argsPrefix: [cli] };
+  }
+  const nodeExe = dirs.map((dir) => paths.join(dir, "node.exe")).find((candidate) => exists(candidate));
+  const cli = dirs
+    .flatMap((dir) => [
+      paths.join(dir, "node_modules", "npm", "bin", `${name}-cli.js`),
+      paths.join(dir, "lib", "node_modules", "npm", "bin", `${name}-cli.js`),
+    ])
+    .find((candidate) => exists(candidate));
+  if (nodeExe && cli) return { command: nodeExe, argsPrefix: [cli] };
+  throw new Error(
+    `Could not locate Node.js/${name} CLI for self-update (process executable: ${execPath}). Install Node.js or update Second Brain manually.`,
+  );
 }
 
 function npmInvocation(name: "npm" | "npx"): { command: string; argsPrefix: string[] } {
-  const cli = findNodeNpmCli(name);
-  if (cli) return { command: process.execPath, argsPrefix: [cli] };
-  if (process.platform !== "win32") return { command: name, argsPrefix: [] };
-  throw new Error(`Could not locate the ${name} CLI next to ${process.execPath}.`);
+  return resolveNpmInvocation(name);
 }
 
 export async function fetchLatestNpmVersion(
