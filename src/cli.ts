@@ -408,6 +408,7 @@ async function cmdStatus(): Promise<void> {
   }
   const stats = await getStats(pool);
   console.log("Second Brain status");
+  console.log(`  app version    : ${packageVersion()}`);
   console.log(`  schema version : ${version}`);
   for (const [key, value] of Object.entries(stats)) {
     console.log(`  ${key.padEnd(15)}: ${value}`);

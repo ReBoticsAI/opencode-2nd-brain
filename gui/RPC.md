@@ -319,13 +319,16 @@ Dismissed notifications are not shown; read notifications stay in the list until
   `{ "output": <handler result> }` (errors as `{ "_tag": "RpcError", ... }`). The `rpc()` helper unwraps a
   top-level (or `data.output`) envelope once before any normalizer or view reads `res.json`, while still
   accepting hosts that return the handler object directly.
-- The update footer uses `at: "sidebar.footer"` and renders nothing unless `update.status` reports an
-  update, an update is in progress, or an update finished and awaits an OpenCode restart. It checks on
-  startup, on `Server.Connected`, and at most every 6 hours during the normal 25 s poll. Clicking asks
-  for confirmation with `Dialog.ConfirmAsync`, calls `update.apply` with a 420 s timeout, and shows a
-  spinner row while waiting. On success the pill becomes **Restart OpenCode to finish update** and an
-  alert explains the restart; on failure an alert shows the sanitized error and the update stays
-  available for retry. Manual-update copies show the server's `reason` instead of running a command.
+- The update footer uses `at: "sidebar.footer"` and renders the clickable update pill
+  **2nd Brain - Update Available** when `update.status` reports an update, while updates are in progress,
+  or after an update finished and awaits an OpenCode restart. It checks on startup, on `Server.Connected`,
+  and at most every 6 hours during the normal 25 s poll. Clicking asks for confirmation with
+  `Dialog.ConfirmAsync`, calls `update.apply` with a 420 s timeout, and shows a spinner row while waiting.
+  On success the pill becomes **Restart OpenCode to finish update** and an alert explains the restart; on
+  failure an alert shows the sanitized error and the update stays available for retry. Manual-update copies
+  show the server's `reason` instead of running a command. A second persistent `sidebar.footer` slot
+  (`second-brain-version`, order 1001) always shows the running server version as **2nd Brain vX.Y.Z**
+  beneath the update pill once `update.status` has loaded.
 - The sidebar contribution uses `at: "sidebar.section"`. In OpenCode Desktop 2.6.7 that slot renders
   in Desktop's plugin-section group, above the built-in New session / Home / Search sessions /
   Automations actions; `SlotSpec.order` only sorts multiple plugin sections among themselves. The GUI

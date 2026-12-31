@@ -14232,7 +14232,7 @@ export default plugin.defineWindow((ctx: any) => {
           text = "Restart OpenCode to finish update";
           help = `Second Brain v${updateState.installedVersion || updateState.latestVersion} is installed. Fully quit and reopen OpenCode Desktop to load it.`;
         } else {
-          text = `Update available · v${updateState.latestVersion}`;
+          text = "2nd Brain - Update Available";
           help = updateState.canUpdate
             ? `Update Second Brain to v${updateState.latestVersion} (installed: v${updateState.currentVersion || "?"})`
             : updateState.reason || "Second Brain update needs manual steps.";
@@ -14286,6 +14286,47 @@ export default plugin.defineWindow((ctx: any) => {
           onPress: interactive ? view.Handler(() => handleUpdatePress()) : undefined,
         };
         return ui.row(rowProps, kids);
+      });
+    },
+  });
+
+  ctx.AddSlot({
+    id: "second-brain-version",
+    at: "sidebar.footer",
+    order: 1001,
+    render: (view: any, _props: any) => {
+      const version = [
+        "sb-version-footer",
+        badgeChanged.Version(),
+        updateState.loaded ? 1 : 0,
+        updateState.currentVersion || "",
+      ].join(":");
+      return view.Memo("sb-version-footer", version, () => {
+        if (!updateState.currentVersion) return null;
+        const label = `2nd Brain v${updateState.currentVersion}`;
+        return ui.row(
+          {
+            key: "sb-version-row",
+            w: "full",
+            h: 24,
+            px: 8,
+            gap: 8,
+            align: "center",
+            radius: 6,
+            label,
+            help: `Second Brain v${updateState.currentVersion} is running`,
+          },
+          [
+            ui.icon("brain", { key: "sb-version-icon", size: 14, color: "icon-weak" }),
+            ui.text(label, {
+              key: "sb-version-label",
+              size: 11,
+              color: "text-weak",
+              grow: 1,
+              truncate: true,
+            }),
+          ]
+        );
       });
     },
   });
